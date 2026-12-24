@@ -249,6 +249,9 @@ function renderStore() {
     const h = c.querySelector('.ghead'); h.appendChild(gameIcon(n.gid, 52)); h.insertAdjacentHTML('beforeend', `<div><h3>${esc(d.short)}</h3><span class="tag">${esc(PLACES[n.place].name)}</span></div>`);
     nb.appendChild(c);
   });
+  const ix = LOG.idx(), lb = $('#logs');
+  if (lb) { lb.parentElement.style.display = ix.length ? '' : 'none';
+    lb.innerHTML = ix.map(x => `<button class="card" data-log="${esc(x.id)}"><div class="meta"><b>${esc(E.games[x.game] ? E.games[x.game].short : x.game)}</b><span>${esc(new Date(x.started).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</span><span>${x.mode === 'gps' ? '真实 GPS' : '模拟'}</span><span>${x.n} 条</span></div><p>${esc(x.result || (x.over ? '已结束' : '没有正常结束'))}</p></button>`).join(''); }
   const g = $('#games'); g.innerHTML = '';
   for (const id of ['pacman', 'ctf']) {
     const d = E.games[id], c = document.createElement('div'); c.className = 'card';
@@ -427,6 +430,108 @@ function joinNearby(i) {
   startLobby({ host: false, hostName: n.host, have: n.have });
 }
 
+/* ---------- 测试日志：只存在本机，手动导出 ---------- */
+const LOG = {
+  cur: null, last: 0, snapT: 0, holds: {}, frozenOff: false, inside: null,
+  idx() { try { return JSON.parse(localStorage.getItem('lbs-log-index') || '[]'); } catch (e) { return []; } },
+  setIdx(a) { try { localStorage.setItem('lbs-log-index', JSON.stringify(a)); } catch (e) { } },
+  start(S, extra) {
+    const o = origin(), lat0 = o.lat, lng0 = o.lng, cl = Math.cos(lat0 * Math.PI / 180);
+    const id = 'g' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + Math.random().toString(36).slice(2, 5);
+    this.cur = { v: 1, id, started: new Date().toISOString(), tz: Intl.DateTimeFormat().resolvedOptions().timeZone, game: S.gid, mode: cfg.mode,
+      origin: { lat: lat0, lng: lng0 }, center: { x: S.center.x, y: S.center.y, lat: lat0 + S.center.y / 111320, lng: lng0 + S.center.x / (111320 * cl) },
+      radius: S.radius, walkin: S.walkin, tol: S.tol, opts: S.opts,
+      players: S.players.map(p => ({ id: p.id, name: p.isMe ? '我' : p.name, bot: !!p.isBot })),
+      device: { ua: navigator.userAgent, w: screen.width, h: screen.height, dpr: devicePixelRatio, lang: navigator.language },
+      rows: [], end: null };
+    Object.assign(this.cur, extra || {});
+    this.holds = {}; this.frozenOff = false; this.inside = null; this.snapT = 0;
+    const ix = this.idx().filter(x => x.id !== id); ix.unshift({ id, started: this.cur.started, game: S.gid, mode: cfg.mode, n: 0 });
+    while (ix.length > 15) { const old = ix.pop(); try { localStorage.removeItem('lbs-log-' + old.id); } catch (e) { } }
+    this.setIdx(ix); this.save(true);
+  },
+  add(k, d) {
+    if (!this.cur) return;
+    const r = Object.assign({ t: S ? +S.t.toFixed(2) : 0, w: Date.now(), k }, d);
+    this.cur.rows.push(r); this.save();
+  },
+  save(force) {
+    if (!this.cur) return;
+    const now = Date.now(); if (!force && now - this.last < 3000) return; this.last = now;
+    const txt = JSON.stringify(this.cur);
+    for (let i = 0; i < 6; i++) {
+      try { localStorage.setItem('lbs-log-' + this.cur.id, txt); break; }
+      catch (e) { const ix = this.idx(); const old = ix.length > 1 ? ix.pop() : null; if (!old || old.id === this.cur.id) break; try { localStorage.removeItem('lbs-log-' + old.id); } catch (e2) { } this.setIdx(ix); }
+    }
+    const ix = this.idx(), it = ix.find(x => x.id === this.cur.id);
+    if (it) { it.n = this.cur.rows.length; it.over = !!this.cur.end; it.result = this.cur.end ? this.cur.end.reason : ''; this.setIdx(ix); }
+  },
+  finish(S) {
+    if (!this.cur) return;
+    this.cur.end = { at: new Date().toISOString(), winner: S.winner, reason: S.reason, dur: +S.t.toFixed(1),
+      stats: S.players.map(p => ({ id: p.id, role: p.role, out: p.out, dead: p.dead, stats: p.stats })) };
+    this.save(true);
+  },
+  load(id) { try { return JSON.parse(localStorage.getItem('lbs-log-' + id)); } catch (e) { return null; } },
+  // 每帧调用：抓捕计时开始/中断、冷冻离位、进出游戏区、每 2 秒全员快照
+  tick(S, me) {
+    if (!this.cur) return;
+    const live = {};
+    for (const k in S.holds) {
+      const h = S.holds[k]; live[k] = 1;
+      if (!this.holds[k]) { const a = E.P(S, h.a), b = E.P(S, h.b); this.add('holdStart', { rule: h.rule, a: h.a, b: h.b, d: +E.dist(a, b).toFixed(2), need: h.need }); }
+      this.holds[k] = h.t;
+    }
+    for (const k in this.holds) if (!live[k]) { const [rule, a, b] = k.split(':'); this.add('holdEnd', { rule, a, b, held: +this.holds[k].toFixed(2) }); delete this.holds[k]; }
+    const f = me.st.frozen;
+    if (f && E.ok(me)) {
+      const d = hyp(me.x - f.ax, me.y - f.ay), off = d > S.tol;
+      if (off !== this.frozenOff) { this.frozenOff = off; this.add(off ? 'frozenOff' : 'frozenBack', { d: +d.toFixed(2), mv: +f.mv.toFixed(2) }); }
+    } else this.frozenOff = false;
+    if (me.inside !== this.inside) { this.inside = me.inside; this.add(me.inside ? 'zoneIn' : 'zoneOut', { dc: +(hyp(me.x - S.center.x, me.y - S.center.y) - S.radius).toFixed(1) }); }
+    if (S.t - this.snapT >= 2) {
+      this.snapT = S.t;
+      this.add('snap', { ph: S.phase, ps: S.players.filter(p => !p.out).map(p => [p.id, +p.x.toFixed(1), +p.y.toFixed(1), (p.dead ? 'D' : '') + (p.down ? 'R' : '') + (p.st.frozen ? 'F' : '') + (p.st.shield ? 'S' : '') + (p.st.power ? 'P' : '') + (p.st.invis ? 'I' : '')]) });
+    }
+  }
+};
+function logCsv(L) {
+  const head = 'k,t,wall_iso,lat,lng,acc,speed,heading,alt,x,y,info';
+  const rows = L.rows.map(r => {
+    const info = Object.assign({}, r); for (const k of ['k', 't', 'w', 'lat', 'lng', 'acc', 'spd', 'hd', 'alt', 'x', 'y']) delete info[k];
+    const j = JSON.stringify(info); return [r.k, r.t, new Date(r.w).toISOString(), r.lat ?? '', r.lng ?? '', r.acc ?? '', r.spd ?? '', r.hd ?? '', r.alt ?? '', r.x ?? '', r.y ?? '', j === '{}' ? '' : '"' + j.replace(/"/g, '""') + '"'].join(',');
+  });
+  return head + '\n' + rows.join('\n');
+}
+async function exportLog(id, kind) {
+  const L = id ? LOG.load(id) : LOG.cur; if (!L) { toast('找不到这局的日志', 'bad'); return; }
+  const base = `走出去-${L.game}-${L.started.slice(0, 16).replace(/[-:T]/g, '')}`;
+  const txt = kind === 'csv' ? logCsv(L) : JSON.stringify(L, null, 1);
+  const name = base + (kind === 'csv' ? '.csv' : '.json'), type = kind === 'csv' ? 'text/csv' : 'application/json';
+  if (kind === 'copy') { try { await navigator.clipboard.writeText(JSON.stringify(L)); toast('已复制日志，可以粘贴给我', 'good'); } catch (e) { toast('复制失败，用「分享」试试', 'bad'); } return; }
+  try {
+    const file = new File([txt], name, { type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); toast('已下载 ' + name, 'good'); }
+  catch (e) { toast('这个浏览器不能导出文件，用「复制」试试', 'bad'); }
+}
+function logSheet(id) {
+  const L = LOG.load(id); if (!L) { toast('找不到这局的日志', 'bad'); return; }
+  const gps = L.rows.filter(r => r.k === 'gps'), accs = gps.map(r => r.acc).filter(x => x != null).sort((a, b) => a - b);
+  const med = accs.length ? accs[Math.floor(accs.length / 2)] : null;
+  sheet(`<h3>测试日志</h3><p class="sub">${esc(E.games[L.game] ? E.games[L.game].short : L.game)} · ${esc(new Date(L.started).toLocaleString('zh-CN'))} · ${L.mode === 'gps' ? '真实 GPS' : '模拟'}</p>
+    <ul><li>记录 ${L.rows.length} 条，其中 GPS 定位 ${gps.length} 次${med != null ? `，精度中位数 ±${Math.round(med)} 米` : ''}。</li><li>${L.end ? '结果：' + esc(L.end.reason) + `，用时 ${Math.round(L.end.dur)} 秒` : '这局没有正常结束'}。</li><li>日志只存在这台手机里，不会自动上传。导出后可以直接发给我分析。</li></ul>
+    <div class="row" style="margin:8px 0"><button class="btn pri" data-exp="${esc(id)}" data-kind="json" style="flex:1">分享 / 导出 JSON</button><button class="btn" data-exp="${esc(id)}" data-kind="csv">CSV</button><button class="btn" data-exp="${esc(id)}" data-kind="copy">复制</button></div>
+    <div class="row"><button class="btn red" data-dellog="${esc(id)}">删除这条</button><button class="btn" data-close style="margin-left:auto">关闭</button></div>`);
+}
+document.addEventListener('click', e => {
+  const x = e.target.closest('[data-exp]'); if (x) { exportLog(x.dataset.exp, x.dataset.kind); return; }
+  const l = e.target.closest('[data-log]'); if (l) { logSheet(l.dataset.log); return; }
+  const dl = e.target.closest('[data-dellog]');
+  if (dl) { const id = dl.dataset.dellog; try { localStorage.removeItem('lbs-log-' + id); } catch (e2) { } LOG.setIdx(LOG.idx().filter(i => i.id !== id)); closeSheet(); renderStore(); toast('已删除'); }
+});
+
 /* ---------- 游戏 ---------- */
 let S = null, me = null, V = null, zoom = 3.4, speed = 1, joy = { x: 0, y: 0 }, keys = {}, fx = [], shake = 0, target = null, watch = null, lastWarn = 0, lastT = 0, spectate = false, seenAct = '';
 function launch() {
@@ -448,6 +553,7 @@ function launch() {
   if (gp) startGps();
   keepAwake();
   V = view(me.x, me.y, zoom, 1, 1);
+  LOG.start(S);
   show('play'); $('#ov').classList.remove('on'); renderInv(); lastT = performance.now();
   toast(gp ? '真实 GPS 模式：走到游戏区里去' : '用摇杆走进黄色虚线圈', 'good');
 }
@@ -458,6 +564,8 @@ function startGps() {
     me.x = (p.coords.longitude - gps.lng) * 111320 * Math.cos(gps.lat * Math.PI / 180);
     me.y = (p.coords.latitude - gps.lat) * 111320;
     me.acc = p.coords.accuracy;
+    const c = p.coords;
+    LOG.add('gps', { lat: +c.latitude.toFixed(7), lng: +c.longitude.toFixed(7), acc: c.accuracy != null ? +c.accuracy.toFixed(1) : null, spd: c.speed, hd: c.heading, alt: c.altitude, x: +me.x.toFixed(2), y: +me.y.toFixed(2), ts: p.timestamp });
       me.fixT = performance.now();
   }, () => toast('定位中断了，检查一下定位权限', 'bad'), { enableHighAccuracy: true, maximumAge: 1000 });
 }
@@ -465,7 +573,7 @@ let wl = null;
 function keepAwake() { try { if (navigator.wakeLock && !wl) navigator.wakeLock.request('screen').then(l => { wl = l; l.addEventListener('release', () => { wl = null; }); }).catch(() => { }); } catch (e) { } }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cur === 'play' && S) keepAwake(); });
 function stopGps() { if (watch != null) { navigator.geolocation.clearWatch(watch); watch = null; } }
-function quitGame() { stopGps(); if (wl) { wl.release().catch(() => { }); wl = null; } S = null; show('store'); }
+function quitGame() { if (LOG.cur && S && S.phase !== 'over') { LOG.add('quit', { ph: S.phase }); LOG.save(true); } stopGps(); if (wl) { wl.release().catch(() => { }); wl = null; } S = null; show('store'); }
 $('#quit').addEventListener('click', () => {
   if (S && S.phase !== 'over') sheet(`<h3>退出这局？</h3><p class="sub">退出后这局对你来说就结束了。</p><div class="row"><button class="btn red" id="qy" style="flex:1">退出</button><button class="btn" data-close>继续玩</button></div>`);
   else quitGame();
@@ -508,12 +616,14 @@ $('#inv').addEventListener('click', e => {
     return;
   }
   const r = E.useItem(S, 'me', i);
+  LOG.add('myUse', { item: k, ok: r.ok, msg: r.msg || '' });
   if (!r.ok) toast(r.msg, 'bad'); else { toast(it.name + (r.n != null ? `：收走 ${r.n} 个` : ' 已启用'), 'good'); SFX.pick(); }
   renderInv();
 });
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-tgt]'); if (!b || !S || !target) return;
   const r = E.useItem(S, 'me', target.slot, b.dataset.tgt);
+  { const tp = E.P(S, b.dataset.tgt); LOG.add('myUse', { item: target.k, target: b.dataset.tgt, d: tp ? +E.dist(me, tp).toFixed(2) : null, ok: r.ok, msg: r.msg || '' }); }
   closeSheet(); target = null;
   if (!r.ok) toast(r.msg, 'bad'); renderInv();
 });
@@ -530,6 +640,10 @@ function burst(x, y, col, n, sp) { for (let i = 0; i < n; i++) { const a = Math.
 function floatTxt(x, y, txt, col) { fx.push({ x, y, vx: 0, vy: 3, life: 1, max: 1, txt, col }); }
 function handle(ev) {
   const p = ev.p ? E.P(S, ev.p) : null, mine = p && p.isMe;
+  { const r = Object.assign({}, ev); delete r.t; r.type = undefined; if (p) { r.px = +p.x.toFixed(2); r.py = +p.y.toFixed(2); }
+    const b = ev.by ? E.P(S, ev.by) : null; if (b) { r.byx = +b.x.toFixed(2); r.byy = +b.y.toFixed(2); if (p) r.d = +E.dist(p, b).toFixed(2); }
+    if (ev.type === 'start') r.roles = S.players.map(q => [q.id, q.role, q.out ? 'late' : '']);
+    LOG.add('ev:' + ev.type, r); }
   switch (ev.type) {
     case 'start':
       if (me.out) { spectate = true; toast('入场时限到了，你还没进圈，只能观战', 'bad'); break; }
@@ -564,7 +678,7 @@ function handle(ev) {
     case 'score': toast(`${ev.team === 'red' ? '红队' : '蓝队'}得分！${nm(ev.p)} 把旗带回了家`, ev.team === me.team ? 'good' : 'bad'); SFX.good(); break;
     case 'trap': burst(ev.x, ev.y, '#ff8bd1', 16, 6); break;
     case 'flagAuto': if (ev.team === me.team) toast('布阵时没人插旗，系统把旗放在了大本营'); break;
-    case 'over': setTimeout(endScreen, 900); break;
+    case 'over': LOG.finish(S); setTimeout(endScreen, 900); break;
   }
 }
 function reveal() {
@@ -588,6 +702,7 @@ function endScreen() {
   const rows = S.players.filter(p => !p.out).sort((a, b) => (b.stats.eat + b.stats.catch * 3 + b.stats.cap * 5) - (a.stats.eat + a.stats.catch * 3 + a.stats.cap * 5));
   ov(`<h2 style="color:${won ? 'var(--y)' : w ? 'var(--red)' : 'var(--ink)'}">${w ? (won ? '你们赢了' : esc(d.winnerName(w)) + '赢了') : (S.reason.includes('取消') ? '这局取消了' : '平局')}</h2><p>${esc(S.reason)}</p>
     <table><tr><th>玩家</th><th>角色</th><th>${S.gid === 'ctf' ? '夺旗' : '果子'}</th><th>抓人</th><th>状态</th></tr>${rows.map(p => `<tr><td>${esc(p.isMe ? '你' : p.name)}</td><td>${esc((d.roles[p.role] || {}).name || '-')}</td><td>${S.gid === 'ctf' ? p.stats.cap : p.stats.eat}</td><td>${p.stats.catch}</td><td>${p.dead ? '出局' : '存活'}</td></tr>`).join('')}</table>
+    <div class="row" style="margin-bottom:8px"><button class="btn" data-exp="${esc(LOG.cur ? LOG.cur.id : '')}" data-kind="json" style="flex:1">导出这局测试日志</button></div>
     <div class="row"><button class="btn pri" id="again" style="flex:1">再开一局</button><button class="btn" id="home">回商店</button></div>`);
 }
 
@@ -610,6 +725,7 @@ function stepGame(rdt) {
   }
   let left = dt; while (left > 0) { const d = Math.min(.1, left); E.step(S, d); left -= d; }
   for (const ev of S.events.splice(0)) handle(ev);
+  LOG.tick(S, me);
   renderInv(); hud();
 }
 function hud() {
