@@ -359,6 +359,7 @@ $('#create').addEventListener('click', e => {
   if (m) {
     if (m.dataset.m === 'sim') { cfg.mode = 'sim'; renderCreate(); return; }
     if (!navigator.geolocation) { toast('这个浏览器拿不到定位，先用模拟模式', 'bad'); return; }
+    startCompass();
     toast('正在请求定位…');
     navigator.geolocation.getCurrentPosition(p => { gps = { lat: p.coords.latitude, lng: p.coords.longitude }; cfg.mode = 'gps'; cfg.off = { x: 0, y: 0 }; cfg.walkin = Math.max(cfg.walkin, 180); cfg.radius = Math.min(cfg.radius, 100); renderCreate(); toast(`已用你的位置做中心，定位精度约 ±${Math.round(p.coords.accuracy)} 米`, 'good'); },
       () => toast(SA ? '没拿到定位。请在 iPhone 的 设置 > 隐私与安全性 > 定位服务 里允许 Safari 使用定位，然后再试。' : '这个预览页面不允许读取定位，先用模拟模式。做成独立网页或 App 后就能用真实 GPS。', 'bad'), { enableHighAccuracy: true, timeout: 15000 });
@@ -422,13 +423,86 @@ function lobbyTick() {
   if (!lob.host && lob.auto) setTimeout(() => cur === 'lobby' && lob && lob.list.length >= E.games[cfg.gid].minPlayers && launch(), Math.max(0, lob.auto - performance.now()));
 }
 function stopLobby() { if (lob) clearTimeout(lob.timer); }
-$('#lgo').addEventListener('click', () => launch());
+$('#lgo').addEventListener('click', () => { if (cfg.mode === 'gps') startCompass(); launch(); });
 function joinNearby(i) {
   const n = NEARBY[i];
   Object.assign(cfg, { gid: n.gid, place: n.place, off: { ...n.off }, radius: n.radius, players: n.need, walkin: n.walkin, minutes: n.minutes, mode: 'sim', myRole: 'rand' });
   cfg.opts[n.gid] = Object.assign({}, cfg.opts[n.gid], n.opts);
   startLobby({ host: false, hostName: n.host, have: n.have });
 }
+
+/* ---------- 真实马路禁区（独立版）：开局从 OpenStreetMap 读取车行道，物品不刷在路上 ---------- */
+const ROAD_HALF = { motorway: 10, trunk: 9, primary: 8, secondary: 7, tertiary: 6, unclassified: 4.5, residential: 4.5, living_street: 3.5, service: 3,
+  motorway_link: 5, trunk_link: 5, primary_link: 5, secondary_link: 5, tertiary_link: 5 };
+const ROAD_MARGIN = 5;   // 额外留出的 GPS 误差
+function roadMask(M, segs) {
+  const n = M.n, mask = new Uint8Array(n * n);
+  for (const [x1, y1, x2, y2, b] of segs) {
+    const i0 = Math.max(0, M.ci(Math.min(x1, x2) - b)), i1 = Math.min(n - 1, M.ci(Math.max(x1, x2) + b));
+    const j0 = Math.max(0, M.ci(Math.min(y1, y2) - b)), j1 = Math.min(n - 1, M.ci(Math.max(y1, y2) + b));
+    const dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy || 1;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const cx = M.cc(i), cy = M.cc(j); let t = ((cx - x1) * dx + (cy - y1) * dy) / L; t = t < 0 ? 0 : t > 1 ? 1 : t;
+      if (hyp(cx - x1 - t * dx, cy - y1 - t * dy) <= b) mask[j * n + i] = 1;
+    }
+  }
+  return mask;
+}
+function applyRoads(Sx, ways, o) {
+  const cl = Math.cos(o.lat * Math.PI / 180), segs = [];
+  for (const w of ways) {
+    const b = (ROAD_HALF[w.tags && w.tags.highway] || 4) + ROAD_MARGIN, g = w.geometry || [];
+    for (let i = 1; i < g.length; i++) segs.push([(g[i - 1].lon - o.lng) * 111320 * cl, (g[i - 1].lat - o.lat) * 111320, (g[i].lon - o.lng) * 111320 * cl, (g[i].lat - o.lat) * 111320, b]);
+  }
+  const M = Sx.map, mask = roadMask(M, segs);
+  M.roads = segs; M.roadMaskArr = mask;
+  M.spawnOk = (x, y) => { const i = M.ci(x), j = M.ci(y); return i < 0 || j < 0 || i >= M.n || j >= M.n || !mask[j * M.n + i]; };
+  let inC = 0, blk = 0; const R = Sx.radius, c = Sx.center;
+  for (let j = 0; j < M.n; j++) for (let i = 0; i < M.n; i++) if (hyp(M.cc(i) - c.x, M.cc(j) - c.y) <= R) { inC++; if (mask[j * M.n + i]) blk++; }
+  return { ways: ways.length, segs: segs.length, share: inC ? blk / inC : 0 };
+}
+async function loadRoads(Sx) {
+  const o = origin(), cl = Math.cos(o.lat * Math.PI / 180);
+  const lat = o.lat + Sx.center.y / 111320, lng = o.lng + Sx.center.x / (111320 * cl), r = Math.round(Sx.radius + 40);
+  const q = `[out:json][timeout:20];way["highway"~"^(${Object.keys(ROAD_HALF).join('|')})$"]["area"!="yes"](around:${r},${lat.toFixed(6)},${lng.toFixed(6)});out geom;`;
+  const hosts = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+  Sx.roadState = 'loading';
+  for (const h of hosts) {
+    try {
+      const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 15000);
+      const res = await fetch(h, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+      clearTimeout(tm); if (!res.ok) throw new Error('HTTP ' + res.status);
+      const js = await res.json(); if (S !== Sx) return;
+      const info = applyRoads(Sx, (js.elements || []).filter(e => e.type === 'way'), o);
+      const moved = E.relocateBlocked(Sx);
+      Sx.roadState = 'ok';
+      LOG.add('roads', { ok: true, host: h.split('/')[2], ways: info.ways, segs: info.segs, blockedShare: +info.share.toFixed(3), moved, margin: ROAD_MARGIN });
+      toast(info.ways ? `已避开附近 ${info.ways} 段马路，物品不会刷在路上` : '游戏区里没找到车行道', 'good');
+      if (info.share > .6) toast('游戏区大半是马路，物品可能挤在少数地方，换个开阔点的位置更好');
+      return;
+    } catch (e) { LOG.add('roads', { ok: false, host: h.split('/')[2], err: String(e && e.message || e).slice(0, 80) }); }
+  }
+  if (S === Sx) { Sx.roadState = 'fail'; toast('没拿到马路数据，这局物品可能刷在路上，注意安全', 'bad'); }
+}
+
+/* ---------- 方向：指南针优先，走路方向兜底 ---------- */
+const CMP = { h: null, t: 0, on: false, asked: false };
+function onOri(e) {
+  let h = null;
+  if (e.webkitCompassHeading != null && !isNaN(e.webkitCompassHeading)) h = e.webkitCompassHeading;
+  else if (e.absolute && e.alpha != null) h = (360 - e.alpha) % 360;
+  if (h != null) { const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0; CMP.h = (h + so + 360) % 360; CMP.t = performance.now(); }
+}
+function startCompass() {   // 必须在点击里调用（iPhone 要用户授权）
+  if (CMP.on || CMP.asked) return; CMP.asked = true;
+  const go = () => { CMP.on = true; addEventListener('deviceorientationabsolute', onOri); addEventListener('deviceorientation', onOri); };
+  try {
+    if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function')
+      DeviceOrientationEvent.requestPermission().then(r => { if (r === 'granted') go(); else toast('没开方向权限，箭头会按你走路的方向显示'); }).catch(() => { });
+    else go();
+  } catch (e) { }
+}
+const deg2hd = d => (90 - d) * Math.PI / 180;   // 罗盘角（北=0，顺时针）→ 地图角（东=0，逆时针）
 
 /* ---------- 测试日志：只存在本机，手动导出 ---------- */
 const LOG = {
@@ -491,15 +565,16 @@ const LOG = {
     if (me.inside !== this.inside) { this.inside = me.inside; this.add(me.inside ? 'zoneIn' : 'zoneOut', { dc: +(hyp(me.x - S.center.x, me.y - S.center.y) - S.radius).toFixed(1) }); }
     if (S.t - this.snapT >= 2) {
       this.snapT = S.t;
-      this.add('snap', { ph: S.phase, ps: S.players.filter(p => !p.out).map(p => [p.id, +p.x.toFixed(1), +p.y.toFixed(1), (p.dead ? 'D' : '') + (p.down ? 'R' : '') + (p.st.frozen ? 'F' : '') + (p.st.shield ? 'S' : '') + (p.st.power ? 'P' : '') + (p.st.invis ? 'I' : '')]) });
+      this.add('snap', { ph: S.phase, myHd: me.hdSrc ? Math.round(((90 - me.hd * 180 / Math.PI) % 360 + 360) % 360) : null, hdSrc: me.hdSrc || null, ps: S.players.filter(p => !p.out).map(p => [p.id, +p.x.toFixed(1), +p.y.toFixed(1), (p.dead ? 'D' : '') + (p.down ? 'R' : '') + (p.st.frozen ? 'F' : '') + (p.st.shield ? 'S' : '') + (p.st.power ? 'P' : '') + (p.st.invis ? 'I' : '')]) });
     }
   }
 };
 function logCsv(L) {
-  const head = 'k,t,wall_iso,lat,lng,acc,speed,heading,alt,x,y,info';
+  const cols = ['lat', 'lng', 'acc', 'spd', 'spdC', 'spdS', 'hd', 'crs', 'cmp', 'alt', 'x', 'y'];
+  const head = 'k,t,wall_iso,lat,lng,acc_m,speed_raw_mps,speed_calc_mps,speed_smooth_mps,heading_gps_deg,course_calc_deg,compass_deg,alt_m,x_m,y_m,info';
   const rows = L.rows.map(r => {
-    const info = Object.assign({}, r); for (const k of ['k', 't', 'w', 'lat', 'lng', 'acc', 'spd', 'hd', 'alt', 'x', 'y']) delete info[k];
-    const j = JSON.stringify(info); return [r.k, r.t, new Date(r.w).toISOString(), r.lat ?? '', r.lng ?? '', r.acc ?? '', r.spd ?? '', r.hd ?? '', r.alt ?? '', r.x ?? '', r.y ?? '', j === '{}' ? '' : '"' + j.replace(/"/g, '""') + '"'].join(',');
+    const info = Object.assign({}, r); for (const k of ['k', 't', 'w', ...cols]) delete info[k];
+    const j = JSON.stringify(info); return [r.k, r.t, new Date(r.w).toISOString(), ...cols.map(c => r[c] ?? ''), j === '{}' ? '' : '"' + j.replace(/"/g, '""') + '"'].join(',');
   });
   return head + '\n' + rows.join('\n');
 }
@@ -554,6 +629,7 @@ function launch() {
   keepAwake();
   V = view(me.x, me.y, zoom, 1, 1);
   LOG.start(S);
+  if (SA && gp) loadRoads(S);
   show('play'); $('#ov').classList.remove('on'); renderInv(); lastT = performance.now();
   toast(gp ? '真实 GPS 模式：走到游戏区里去' : '用摇杆走进黄色虚线圈', 'good');
 }
@@ -564,8 +640,16 @@ function startGps() {
     me.x = (p.coords.longitude - gps.lng) * 111320 * Math.cos(gps.lat * Math.PI / 180);
     me.y = (p.coords.latitude - gps.lat) * 111320;
     me.acc = p.coords.accuracy;
-    const c = p.coords;
-    LOG.add('gps', { lat: +c.latitude.toFixed(7), lng: +c.longitude.toFixed(7), acc: c.accuracy != null ? +c.accuracy.toFixed(1) : null, spd: c.speed, hd: c.heading, alt: c.altitude, x: +me.x.toFixed(2), y: +me.y.toFixed(2), ts: p.timestamp });
+    const c = p.coords, ts = p.timestamp || Date.now(), g = me.gpsk || (me.gpsk = {});
+    let spdC = null;
+    if (g.ts != null && ts - g.ts >= 400) { spdC = hyp(me.x - g.x, me.y - g.y) / ((ts - g.ts) / 1000); g.spdS = g.spdS == null ? spdC : g.spdS * .6 + spdC * .4; }
+    if (g.ts == null || ts - g.ts >= 400) { g.x = me.x; g.y = me.y; g.ts = ts; }
+    if (c.heading != null && !isNaN(c.heading) && (c.speed || 0) > .6) { g.crs = c.heading; g.crsT = performance.now(); }
+    else if (g.ax == null) { g.ax = me.x; g.ay = me.y; }
+    else if (hyp(me.x - g.ax, me.y - g.ay) > 4) { g.crs = (Math.atan2(me.x - g.ax, me.y - g.ay) * 180 / Math.PI + 360) % 360; g.crsT = performance.now(); g.ax = me.x; g.ay = me.y; }
+    me.spd = g.spdS;
+    const r2 = v => v == null || isNaN(v) ? null : +(+v).toFixed(2);
+    LOG.add('gps', { lat: +c.latitude.toFixed(7), lng: +c.longitude.toFixed(7), acc: r2(c.accuracy), spd: r2(c.speed), spdC: r2(spdC), spdS: r2(g.spdS), hd: r2(c.heading), crs: r2(g.crs), cmp: CMP.h != null && performance.now() - CMP.t < 3000 ? r2(CMP.h) : null, alt: r2(c.altitude), x: +me.x.toFixed(2), y: +me.y.toFixed(2), ts });
       me.fixT = performance.now();
   }, () => toast('定位中断了，检查一下定位权限', 'bad'), { enableHighAccuracy: true, maximumAge: 1000 });
 }
@@ -723,6 +807,12 @@ function stepGame(rdt) {
     const sp = S.phase === 'walkin' ? 4 : 3.2;
     E.moveMe(S, me, vx * sp, vy * sp, dt, !!me.dead || me.out);
   }
+  if (cfg.mode === 'gps' && gps) {
+    const now = performance.now(), g = me.gpsk || {};
+    if (CMP.h != null && now - CMP.t < 2000) { me.hd = deg2hd(CMP.h); me.hdSrc = 'cmp'; }
+    else if (g.crs != null && now - g.crsT < 15000) { me.hd = deg2hd(g.crs); me.hdSrc = 'crs'; }
+    else me.hdSrc = null;
+  }
   let left = dt; while (left > 0) { const d = Math.min(.1, left); E.step(S, d); left -= d; }
   for (const ev of S.events.splice(0)) handle(ev);
   LOG.tick(S, me);
@@ -747,7 +837,7 @@ function hud() {
   else if (me.dead || me.out) bn = '观战中 · 你能看到所有人';
   if (cfg.mode === 'gps' && gps) {
     const stale = !me.fixT || performance.now() - me.fixT > 10000;
-    bn = (bn ? bn + ' · ' : '') + (stale ? '等待 GPS 信号…' : `定位精度 ±${Math.round(me.acc || 0)} 米`);
+    bn = (bn ? bn + ' · ' : '') + (stale ? '等待 GPS 信号…' : `精度 ±${Math.round(me.acc || 0)} 米 · ${((me.spd || 0) * 3.6).toFixed(1)} km/h`) + (S.roadState === 'loading' ? ' · 正在读取附近马路' : '');
   }
   $('#banner').textContent = bn;
   // 警报
@@ -832,9 +922,15 @@ function drawGame(t) {
     if (S.gid === 'ctf' && S.flag) for (const tm in S.flag) { const fl = S.flag[tm]; if (fl && fl.carrier === p.id) flagS(ctx, x + R * .6, y - R * .2, R * .8, TEAM[tm], t); }
     if (p.st.frozen && E.ok(p)) { ctx.fillStyle = 'rgba(127,227,255,.35)'; ctx.strokeStyle = '#bff3ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.rect(x - R * 1.3, y - R * 1.3, R * 2.6, R * 2.6); ctx.fill(); ctx.stroke(); }
     ctx.globalAlpha = alpha; ctx.fillStyle = p.isMe ? '#ffd23f' : '#e8ecff'; ctx.font = (p.isMe ? '700 13px' : '12px') + ' -apple-system,"PingFang SC",sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(p.isMe ? '我' : p.name, x, y - R - 6); ctx.globalAlpha = 1;
+    ctx.fillText(p.isMe ? '我' : p.name, x, y - R - (p.isMe ? 26 : 6)); ctx.globalAlpha = 1;
     if (p.isMe) {
       ctx.strokeStyle = 'rgba(255,210,63,.7)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, R + 10 + (t * 20 % 10), 0, TAU); ctx.stroke();
+      if (me.hdSrc || cfg.mode !== 'gps') {   // 朝向小尖头：指南针为实心黄，走路方向为浅黄
+        const a = -me.hd, d0 = R + 9;
+        ctx.save(); ctx.translate(x + Math.cos(a) * d0, y + Math.sin(a) * d0); ctx.rotate(a);
+        ctx.fillStyle = me.hdSrc === 'crs' ? '#fff0b0' : '#ffd23f'; ctx.strokeStyle = '#0a0f2c'; ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(0, -9); ctx.lineTo(0, 9); ctx.closePath(); ctx.stroke(); ctx.fill(); ctx.restore();
+      }
       if (me.inv.includes('freeze') && E.ok(me)) { ctx.strokeStyle = 'rgba(127,227,255,.45)'; ctx.setLineDash([4, 5]); ctx.beginPath(); ctx.arc(x, y, 5 * W.sc, 0, TAU); ctx.stroke(); ctx.setLineDash([]); }
       if (S.opts.vision === 'near' && E.ok(me)) { ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.arc(x, y, S.opts.visionRange * W.sc, 0, TAU); ctx.stroke(); }
       if (me.acc) { ctx.fillStyle = 'rgba(58,99,255,.15)'; ctx.beginPath(); ctx.arc(x, y, me.acc * W.sc, 0, TAU); ctx.fill(); }
@@ -913,6 +1009,7 @@ function boot(data) {
   if (data && data.cfg) { try { cfg = Object.assign(cfg, data.cfg, { mode: 'sim' }); } catch (e) { } }
   show('store'); requestAnimationFrame(t => { lastT = t; frame(t); });
 }
+window.LBS_DEBUG = () => ({ S, me, LOG, logCsv });   // 测试和排查用
 if (hot) hot.snapshot(() => ({ cfg }));
 hot && hot.ready ? hot.ready(boot) : boot(hot && hot.data || {});
 }

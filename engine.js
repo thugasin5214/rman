@@ -145,22 +145,33 @@ E.ok = p => p && !p.out && p.alive && !p.down;
 E.isEnemy = (s, a, b) => s.def.isEnemy ? s.def.isEnemy(s, a, b) : a.team !== b.team;
 E.inside = (s, p) => hyp(p.x - s.center.x, p.y - s.center.y) <= s.radius;
 E.spawn = (s, e) => { e.id = 'e' + (s.nid++); s.ents.push(e); return e; };
+// 能不能在这里放东西：可走，且不在禁区（真实马路等，由 map.spawnOk 提供）
+E.spawnOk = (s, x, y) => s.map.walkable(x, y) && (!s.map.spawnOk || s.map.spawnOk(x, y));
 E.randPoint = function (s, pred, maxR, tries) {
   const R = maxR == null ? s.radius - 6 : maxR;
-  for (let k = 0; k < (tries || 400); k++) {
+  for (let pass = 0; pass < 2; pass++) for (let k = 0; k < (tries || 400); k++) {
     const a = s.rng() * Math.PI * 2, r = Math.sqrt(s.rng()) * R;
     const p = { x: s.center.x + Math.cos(a) * r, y: s.center.y + Math.sin(a) * r };
-    if (s.map.walkable(p.x, p.y) && (!pred || pred(p))) return p;
+    if ((pass ? s.map.walkable(p.x, p.y) : E.spawnOk(s, p.x, p.y)) && (!pred || pred(p))) return p;
   }
   return { x: s.center.x, y: s.center.y };
 };
-E.nearestWalkable = function (s, x, y) {
-  if (s.map.walkable(x, y)) return { x, y };
+E.nearestWalkable = function (s, x, y, spawn) {
+  const ok = spawn ? (px, py) => E.spawnOk(s, px, py) : (px, py) => s.map.walkable(px, py);
+  if (ok(x, y)) return { x, y };
   for (let r = 3; r < 80; r += 3) for (let a = 0; a < 16; a++) {
     const px = x + Math.cos(a / 16 * Math.PI * 2) * r, py = y + Math.sin(a / 16 * Math.PI * 2) * r;
-    if (s.map.walkable(px, py)) return { x: px, y: py };
+    if (ok(px, py)) return { x: px, y: py };
   }
-  return { x, y };
+  return spawn ? E.nearestWalkable(s, x, y) : { x, y };
+};
+// 禁区更新后，把已经在禁区里的果子、道具挪走（旗子和陷阱是玩家放的，不动）
+E.relocateBlocked = function (s) {
+  let n = 0;
+  for (const e of s.ents) if ((e.type === 'fruit' || e.type === 'item') && !E.spawnOk(s, e.x, e.y)) {
+    const p = E.randPoint(s, q => s.ents.every(o => o === e || E.dist(o, q) > 6)); e.x = p.x; e.y = p.y; n++;
+  }
+  return n;
 };
 
 /* ---------- 状态（通用，所有游戏共用） ---------- */

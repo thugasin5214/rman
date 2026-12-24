@@ -51,7 +51,7 @@ E.registerGame({
     if (me && s.opts.myRole === 'ghost' && !ghosts.includes(me)) ghosts = [me, ...ghosts.slice(0, ng - 1)];
     if (me && s.opts.myRole === 'pac' && ghosts.includes(me)) ghosts = act.filter(p => p !== me).slice(0, ng);
     for (const p of act) { p.role = ghosts.includes(p) ? 'ghost' : 'pac'; p.team = p.role; }
-    s.home = E.nearestWalkable(s, s.center.x, s.center.y);
+    s.home = E.nearestWalkable(s, s.center.x, s.center.y, true);
     s.fruitTotal = s.opts.fruit; s.fruitLeft = 0;
     for (let i = 0; i < s.opts.fruit; i++) {
       const pt = E.randPoint(s, p => D(p, s.home) > 12 && s.ents.every(e => D(e, p) > 9));
@@ -164,7 +164,7 @@ E.registerGame({
     s.base = {};
     for (const t of ['red', 'blue']) {
       const sg = t === 'red' ? -1 : 1;
-      s.base[t] = E.nearestWalkable(s, s.center.x + s.ax * sg * s.radius * .72, s.center.y + s.ay * sg * s.radius * .72);
+      s.base[t] = E.nearestWalkable(s, s.center.x + s.ax * sg * s.radius * .72, s.center.y + s.ay * sg * s.radius * .72, true);
     }
     s.score = { red: 0, blue: 0 }; s.flag = {};
     s.captain = { red: act.find(p => p.team === 'red').id, blue: act.find(p => p.team === 'blue').id };
@@ -179,9 +179,9 @@ E.registerGame({
   },
   actions(s, p) {
     if (s.phase !== 'prep' || !E.ok(p)) return [];
-    const a = [], own = half(s, p) === p.team && p.inside;
-    if (s.captain[p.team] === p.id && !s.flag[p.team]) a.push({ id: 'flag', label: '在脚下插旗', ok: own && lineDist(s, p) > 15, why: '要在自己半场、离中线 15 米以上' });
-    if (p.traps > 0) a.push({ id: 'trap', label: `在脚下埋陷阱（剩 ${p.traps}）`, ok: own, why: '只能埋在自己半场' });
+    const a = [], own = half(s, p) === p.team && p.inside, road = !E.spawnOk(s, p.x, p.y);
+    if (s.captain[p.team] === p.id && !s.flag[p.team]) a.push({ id: 'flag', label: '在脚下插旗', ok: own && lineDist(s, p) > 15 && !road, why: road ? '这里离马路太近，换个地方' : '要在自己半场、离中线 15 米以上' });
+    if (p.traps > 0) a.push({ id: 'trap', label: `在脚下埋陷阱（剩 ${p.traps}）`, ok: own && !road, why: road ? '这里离马路太近，换个地方' : '只能埋在自己半场' });
     return a;
   },
   act(s, pid, id) {
