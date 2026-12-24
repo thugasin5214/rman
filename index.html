@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="走出去">
+<meta name="theme-color" content="#0a0f2c">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<title>走出去 · 真机测试版</title>
+<meta name="claude:search" content="一个真人定位（LBS）游戏商店的可玩原型：任何人可以开局、在地图上圈出游戏区，附近的人收到通知加入，并按时走进游戏区。内置街区版吃豆人（鬼、果子、冷冻、隔空取物、能量豆）和夺旗（藏旗、陷阱、扛旗回家），可以用摇杆和 AI 玩家单人试玩。深蓝街机风格，街区被画成霓虹迷宫，类似 Pokémon GO、Ingress 那样的户外实景游戏。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=ZCOOL+QingKe+HuangYou&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a0f2c;--bg2:#0d1438;--panel:#131b48;--line:#26336f;--ink:#eef1ff;--mute:#a3add9;--y:#ffd23f;--blue:#3a63ff;--red:#ff4d5e;--team-b:#3da5ff;--pink:#ff8bd1;--cyan:#3de0ff;--green:#5dff9e;
+--disp:"ZCOOL QingKe HuangYou",-apple-system,"PingFang SC","Noto Sans SC",sans-serif;--sat:env(safe-area-inset-top,0px);--sab:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif;overflow-x:clip}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--y);outline-offset:2px}
+h1,h2,h3{font-family:var(--disp);font-weight:400;margin:0;line-height:1.05;letter-spacing:.02em}
+.scr{display:none}.scr.on{display:block}
+.wrap{max-width:1000px;margin:0 auto;padding:0 16px}
+/* 商店 */
+.top{position:sticky;top:0;z-index:5;background:rgba(10,15,44,.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding-top:var(--sat)}
+.top .wrap{display:flex;align-items:center;gap:10px;height:56px}
+.logo{font-family:var(--disp);font-size:28px;color:var(--y);line-height:1}
+.logo small{display:block;font:500 12px/1.2 -apple-system,"PingFang SC",sans-serif;color:var(--mute);letter-spacing:0}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--mute);background:var(--bg2);min-height:36px}
+.top .chip{margin-left:auto}claude-share,claude-comment{--claude-background:#131b48;--claude-color:#eef1ff;--claude-radius:12px}
+.hero{position:relative;height:min(58vh,560px);min-height:360px;overflow:hidden;background:#070b22}
+.hero canvas{position:absolute;inset:0;width:100%;height:100%}
+.hero .cap{position:absolute;left:0;right:0;bottom:0;padding:80px 0 22px;background:linear-gradient(transparent,rgba(7,11,34,.92) 55%)}
+.hero h1{font-size:clamp(40px,10vw,64px);color:var(--y)}
+.hero p{margin:8px 0 16px;color:#d6dcff;max-width:34em}
+.live{position:absolute;top:12px;left:12px;font-size:12px;color:var(--mute);background:rgba(10,15,44,.75);border:1px solid var(--line);border-radius:999px;padding:4px 10px}
+.live i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px;vertical-align:1px;animation:blink 1.4s infinite}
+@keyframes blink{50%{opacity:.25}}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 22px;border-radius:14px;font-weight:700;font-size:16px;background:var(--panel);border:1px solid var(--line)}
+.btn.pri{background:var(--y);color:#17120a;border-color:var(--y)}
+.btn.red{background:var(--red);border-color:var(--red);color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+section.band{padding:28px 0 8px}
+section.band h2{font-size:30px;margin-bottom:4px}
+.sub{color:var(--mute);margin:0 0 14px;font-size:15px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:8px;text-align:left}
+.card h3{font-size:26px}
+.card p{margin:0;color:#cdd4fb;font-size:15px}
+.card .meta{display:flex;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.card .meta b{color:var(--ink);font-weight:600}
+.card.dim{opacity:.62}
+.tag{font-size:12px;border-radius:6px;padding:2px 8px;background:var(--bg2);border:1px solid var(--line);color:var(--mute)}
+.gicon{width:52px;height:52px;border-radius:14px;flex:none}
+.ghead{display:flex;gap:12px;align-items:center}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:10px;counter-reset:s}
+.steps div{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:14px;font-size:15px}
+.steps b{display:block;font-family:var(--disp);font-weight:400;font-size:22px;color:var(--y);margin-bottom:2px}
+.foot{color:var(--mute);font-size:13px;padding:24px 0 calc(32px + var(--sab));border-top:1px solid var(--line);margin-top:28px}
+/* 开局 */
+.bar{display:flex;align-items:center;gap:8px;height:56px}
+.back{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:var(--bg2);border:1px solid var(--line)}
+.seg{display:flex;background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px}
+.seg button{flex:1;min-height:40px;border-radius:9px;font-size:15px;color:var(--mute);padding:0 10px}
+.seg button.on{background:var(--panel);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
+.mapbox{position:relative;height:min(46vh,380px);min-height:260px;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:#070b22;touch-action:none}
+.mapbox canvas{position:absolute;inset:0;width:100%;height:100%}
+.mapnote{position:absolute;left:10px;bottom:10px;right:10px;font-size:12px;color:var(--mute);background:rgba(10,15,44,.8);border-radius:10px;padding:6px 10px;pointer-events:none}
+.places{display:flex;gap:8px;overflow-x:auto;padding:10px 0 2px;scrollbar-width:none}
+.places .chip{flex:none;cursor:pointer}
+.places .chip.on{color:var(--ink);border-color:var(--y)}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:4px 22px;margin-top:14px}
+.f{padding:10px 0;border-bottom:1px solid rgba(38,51,111,.6)}
+.f label{display:flex;justify-content:space-between;gap:10px;font-size:15px}
+.f label span:last-child{color:var(--y);font-weight:600}
+.f small{display:block;color:var(--mute);font-size:13px}
+input[type=range]{width:100%;height:32px;accent-color:var(--y);margin:4px 0 0}
+select{width:100%;min-height:44px;font-size:16px;border-radius:10px;background:var(--bg2);color:var(--ink);border:1px solid var(--line);padding:0 10px;margin-top:6px}
+.cta{position:sticky;bottom:0;padding:12px 0 calc(12px + var(--sab));background:linear-gradient(transparent,var(--bg) 35%);margin-top:8px}
+.cta .btn{width:100%}
+h4{margin:22px 0 4px;font-size:13px;color:var(--mute);font-weight:600}
+/* 等人 */
+.lob{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+@media(min-width:820px){.lob{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}
+.plist{display:flex;flex-direction:column;gap:6px}
+.pl{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 12px;animation:pop .35s ease-out}
+@keyframes pop{from{transform:translateY(8px);opacity:0}}
+.av{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-weight:700;color:#0a0f2c;flex:none}
+.pl small{color:var(--mute);margin-left:auto;font-size:13px;white-space:nowrap}
+.prog{height:8px;border-radius:9px;background:var(--bg2);overflow:hidden}
+.prog i{display:block;height:100%;background:var(--y);transition:width .4s}
+.notice{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:12px 14px;font-size:15px}
+/* 游戏 */
+#play{position:fixed;inset:0;background:#070b22;touch-action:none;user-select:none;-webkit-user-select:none;overflow:hidden}
+#gc{position:absolute;inset:0;width:100%;height:100%}
+.hud{position:absolute;left:0;right:0;top:0;padding:calc(8px + var(--sat)) 10px 0;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+.hud>*{pointer-events:auto}
+.pill{background:rgba(10,15,44,.86);border:1px solid var(--line);border-radius:12px;padding:6px 10px;font-size:14px;line-height:1.2;white-space:nowrap}
+.pill b{font-size:12px;color:var(--mute);font-weight:500;display:block}
+#timer{margin:0 auto;font-family:var(--disp);font-size:30px;padding:4px 14px;text-align:center;line-height:1}
+#timer small{display:block;font:500 11px/1.3 -apple-system,"PingFang SC",sans-serif;color:var(--mute)}
+#role{display:flex;align-items:center;gap:8px}
+#role i{width:14px;height:14px;border-radius:50%;flex:none}
+#stats{display:flex;gap:6px}
+.ibtn{width:44px;height:44px;border-radius:12px;background:rgba(10,15,44,.86);border:1px solid var(--line);display:grid;place-items:center;font-size:18px}
+#tools{position:absolute;right:10px;top:calc(110px + var(--sat));display:flex;flex-direction:column;gap:8px}
+#banner{position:absolute;left:50%;top:calc(64px + var(--sat));transform:translateX(-50%);max-width:calc(100% - 24px);text-align:center;font-size:15px;pointer-events:none}
+#banner:empty{display:none}
+#alert{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);text-align:center;pointer-events:none;width:min(90%,380px)}
+#alert div{background:rgba(10,15,44,.9);border:2px solid var(--red);border-radius:16px;padding:12px 16px;font-size:17px;font-weight:700}
+#alert div.ice{border-color:var(--cyan)}
+#alert big{display:block;font-family:var(--disp);font-size:44px;font-weight:400;line-height:1.1}
+#joy{position:absolute;left:14px;bottom:calc(18px + var(--sab));width:132px;height:132px;border-radius:50%;background:rgba(19,27,72,.55);border:1px solid var(--line);touch-action:none}
+#joy i{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:rgba(255,210,63,.9);box-shadow:0 0 0 6px rgba(255,210,63,.18)}
+#joy span{position:absolute;bottom:-20px;left:0;right:0;text-align:center;font-size:11px;color:var(--mute)}
+#inv{position:absolute;right:12px;bottom:calc(18px + var(--sab));display:flex;gap:8px}
+.slot{width:64px;height:72px;border-radius:14px;background:rgba(10,15,44,.88);border:1px solid var(--line);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12px}
+.slot svg{width:30px;height:30px}
+.slot.empty{opacity:.35}
+#acts{position:absolute;left:160px;right:12px;bottom:calc(104px + var(--sab));display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+#acts .btn{min-height:46px;font-size:15px;padding:0 16px}
+@media(max-width:520px){#acts{left:12px;bottom:calc(170px + var(--sab))}}
+.ov{position:absolute;inset:0;background:rgba(7,11,34,.78);display:none;align-items:center;justify-content:center;padding:20px;z-index:4}
+.ov.on{display:flex}
+.ovc{background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px;width:min(100%,440px);max-height:calc(100% - 40px);overflow:auto;text-align:center}
+.ovc h2{font-size:42px;margin:6px 0}
+.ovc p{color:#d6dcff;margin:6px 0 14px}
+.ovc canvas{width:120px;height:120px}
+table{width:100%;border-collapse:collapse;font-size:14px;text-align:left;margin:8px 0 14px}
+th,td{padding:7px 6px;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500}
+/* 弹层、通知、提示 */
+.sheet{position:fixed;inset:0;z-index:20;background:rgba(5,8,24,.7);display:none;align-items:flex-end;justify-content:center}
+.sheet.on{display:flex}
+.sheet>div{background:var(--panel);border:1px solid var(--line);border-radius:22px 22px 0 0;width:min(100%,560px);max-height:86vh;overflow:auto;padding:18px 18px calc(18px + var(--sab))}
+.sheet h3{font-size:30px;margin-bottom:6px}
+.sheet ul{padding-left:20px;margin:8px 0}
+.sheet li{margin:6px 0;color:#d6dcff;font-size:15px}
+.itemrow{display:flex;gap:10px;align-items:flex-start;margin:10px 0;font-size:15px;color:#d6dcff;text-align:left}
+.itemrow svg{width:28px;height:28px;flex:none}
+#push{position:fixed;left:50%;top:calc(8px + var(--sat));transform:translate(-50%,-140%);width:min(calc(100% - 16px),420px);z-index:30;background:rgba(28,34,70,.96);border:1px solid #39468a;border-radius:18px;padding:12px 14px;display:flex;gap:12px;align-items:center;transition:transform .45s cubic-bezier(.2,1.2,.4,1);text-align:left;box-shadow:0 12px 30px rgba(0,0,0,.4)}
+#push.on{transform:translate(-50%,0)}
+#push .pi{width:40px;height:40px;border-radius:10px;background:var(--y);display:grid;place-items:center;flex:none}
+#push b{display:block;font-size:14px}#push span{font-size:14px;color:#d6dcff}
+#push small{position:absolute;right:14px;top:10px;font-size:11px;color:var(--mute)}
+#toasts{position:fixed;left:50%;transform:translateX(-50%);top:calc(112px + var(--sat));z-index:25;display:flex;flex-direction:column;gap:6px;align-items:center;pointer-events:none;width:min(92%,420px)}
+.toast{background:rgba(10,15,44,.92);border:1px solid var(--line);border-radius:12px;padding:7px 12px;font-size:14px;animation:pop .25s ease-out;text-align:center}
+.toast.good{border-color:var(--y)}.toast.bad{border-color:var(--red)}.toast.ice{border-color:var(--cyan)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<section id="store" class="scr on">
+  <div class="top"><div class="wrap"><div class="logo">走出去<small>真人 LBS 游戏商店</small></div><span class="chip" id="here">上海 · 人民广场</span></div></div>
+  <div class="hero">
+    <canvas id="hc"></canvas>
+    <div class="live"><i></i>街区实况演示 · AI 在玩</div>
+    <div class="cap"><div class="wrap">
+      <h1>吃豆人 · 街区版</h1>
+      <p>把你家附近的街区变成迷宫。吃光虚拟果子，别被鬼贴身 3 秒。拿到冷冻，就能把 5 米内的对手定在原地。</p>
+      <div class="row"><button class="btn pri" data-open="pacman">开一局吃豆人</button><button class="btn" data-rules="pacman">看规则</button></div>
+    </div></div>
+  </div>
+  <div class="wrap">
+    <section class="band"><h2>附近正在招人</h2><p class="sub">有人开局后，附近的人会收到通知。加入后要在时限内走进游戏区。</p><div class="cards" id="nearby"></div></section>
+    <section class="band"><h2>游戏</h2><p class="sub">所有游戏跑在同一套规则框架上：角色、虚拟物品、道具效果、贴身判定和胜负条件都能自由组合。</p><div class="cards" id="games"></div></section>
+    <section class="band"><h2>一局是怎么开始的</h2><p class="sub">从开局到开打，大约几分钟。</p>
+      <div class="steps">
+        <div><b>开局</b>选游戏，在地图上圈出范围，定好人数和规则。</div>
+        <div><b>附近收到通知</b>周围的人手机响起，一键加入。</div>
+        <div><b>走进游戏区</b>在入场时限内走进圈里，迟到就只能观战。</div>
+        <div><b>开打</b>系统分配角色，果子和道具刷在真实街道上。</div>
+      </div>
+    </section>
+    <p class="foot">真机测试版。开局时选「真实 GPS」，用你现在的位置做游戏区中心，然后真的走路；其他玩家仍由 AI 扮演，多人联机和推送通知还是模拟的。游戏中屏幕会保持常亮，记得留意路况。地图数据 © OpenStreetMap 贡献者，底图 © CARTO。</p>
+  </div>
+</section>
+
+<section id="create" class="scr">
+  <div class="top"><div class="wrap bar"><button class="back" data-back aria-label="返回">‹</button><h2 style="font-size:26px">开一局</h2></div></div>
+  <div class="wrap">
+    <div class="seg" id="gseg" style="margin:8px 0 12px"></div>
+    <div class="mapbox" id="cmap"><canvas id="cc"></canvas><div class="mapnote" id="cnote"></div></div>
+    <div class="places" id="places"></div>
+    <div class="form" id="cform"></div>
+    <h4>规则</h4>
+    <div class="form" id="rform"></div>
+    <div class="cta"><button class="btn pri" id="go">开局并通知附近玩家</button></div>
+  </div>
+</section>
+
+<section id="lobby" class="scr">
+  <div class="top"><div class="wrap bar"><button class="back" data-back aria-label="返回">‹</button><h2 style="font-size:26px" id="ltitle">等人加入</h2></div></div>
+  <div class="wrap lob">
+    <div>
+      <div class="mapbox" style="height:min(40vh,320px)"><canvas id="lc"></canvas></div>
+      <p class="notice" id="lnote" style="margin-top:12px"></p>
+    </div>
+    <div>
+      <div class="row" style="justify-content:space-between;margin-bottom:6px"><b id="lcount"></b><span class="tag" id="lmeta"></span></div>
+      <div class="prog"><i id="lprog"></i></div>
+      <div class="plist" id="plist" style="margin-top:12px"></div>
+      <div class="cta"><button class="btn pri" id="lgo">人够了，开始入场</button></div>
+    </div>
+  </div>
+</section>
+
+<section id="play" class="scr">
+  <canvas id="gc"></canvas>
+  <div class="hud">
+    <div class="pill" id="role"><i></i><span></span></div>
+    <div class="pill" id="timer"></div>
+    <div id="stats"></div>
+  </div>
+  <div class="pill" id="banner"></div>
+  <div id="tools">
+    <button class="ibtn" id="quit" aria-label="退出">✕</button>
+    <button class="ibtn" id="zin" aria-label="放大">＋</button>
+    <button class="ibtn" id="zout" aria-label="缩小">－</button>
+    <button class="ibtn" id="rulesb" aria-label="规则">?</button>
+    <button class="ibtn" id="spd" aria-label="速度" style="font-size:14px">1×</button>
+  </div>
+  <div id="alert"></div>
+  <div id="acts"></div>
+  <div id="joy"><i></i><span>摇杆 · 也可用方向键</span></div>
+  <div id="inv"></div>
+  <div class="ov" id="ov"><div class="ovc" id="ovc"></div></div>
+</section>
+
+<div class="sheet" id="sheet"><div id="sheetc"></div></div>
+<button id="push"><span class="pi"></span><span><b id="pusht"></b><span id="pushb"></span></span><small>现在</small></button>
+<div id="toasts"></div>
+<script>window.LBS_STANDALONE = true;</script>
+<script src="engine.js"></script>
+<script src="games.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
