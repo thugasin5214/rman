@@ -42,19 +42,19 @@ const maps = {};
 const mapFor = i => maps[i] || (maps[i] = SA ? E.makeMap(1, 480, true) : E.makeMap(PLACES[i].seed, 480));
 let gps = null;          // { lat, lng } 真实定位原点
 const origin = () => cfg.mode === 'gps' && gps ? gps : PLACES[cfg.place];
-/* 真实地图瓦片（独立版）：CARTO 暗色底图，数据来自 OpenStreetMap */
-const tiles = new Map();
+/* 真实地图瓦片（独立版）：OpenStreetMap 标准底图，不需要 key，画完再压暗成夜色 */
+const tiles = new Map(), tileStat = { ok: 0, bad: 0, warned: false };
 function tileImg(z, x, y) {
   const k = z + '/' + x + '/' + y; let im = tiles.get(k);
   if (im) { tiles.delete(k); tiles.set(k, im); return im; }
-  im = new Image(); im.onload = () => { im.ok = 1; }; im.decoding = 'async';
-  im.src = `https://${'abcd'[(x + y) % 4]}.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}${(window.devicePixelRatio || 1) > 1 ? '@2x' : ''}.png`;
+  im = new Image(); im.onload = () => { im.ok = 1; tileStat.ok++; }; im.onerror = () => { im.bad = 1; tileStat.bad++; }; im.decoding = 'async';
+  im.src = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
   tiles.set(k, im); if (tiles.size > 400) tiles.delete(tiles.keys().next().value);
   return im;
 }
 function drawTiles(ctx, V, o) {
   const cl = Math.cos(o.lat * Math.PI / 180);
-  const z = Math.max(3, Math.min(19, Math.round(Math.log2(156543.03 * cl * V.sc)))), n = 2 ** z;
+  const z = Math.max(3, Math.min(19, Math.round(Math.log2(156543.03 * cl * V.sc)) + ((window.devicePixelRatio || 1) > 1 ? 1 : 0))), n = 2 ** z;
   const lon2x = l => (l + 180) / 360 * n, lat2y = la => { const r = la * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n; };
   const x2lon = x => x / n * 360 - 180, y2lat = y => 180 / Math.PI * Math.atan(Math.sinh(Math.PI - 2 * Math.PI * y / n));
   const m2lat = y => o.lat + y / 111320, m2lng = x => o.lng + x / (111320 * cl), lat2m = la => (la - o.lat) * 111320, lng2m = l => (l - o.lng) * 111320 * cl;
@@ -66,9 +66,12 @@ function drawTiles(ctx, V, o) {
     const x0 = V.x(lng2m(x2lon(tx))), x1 = V.x(lng2m(x2lon(tx + 1))), y0 = V.y(lat2m(y2lat(ty))), y1 = V.y(lat2m(y2lat(ty + 1)));
     ctx.drawImage(im, x0, y0, x1 - x0 + .6, y1 - y0 + .6);
   }
-  ctx.fillStyle = 'rgba(25,40,140,.2)'; ctx.fillRect(0, 0, V.w, V.h);
-  ctx.fillStyle = 'rgba(220,226,255,.75)'; ctx.font = '10px -apple-system,sans-serif'; ctx.textAlign = 'right';
-  ctx.fillText('© OpenStreetMap 贡献者 © CARTO', V.w - 6, V.h - 5); ctx.textAlign = 'left';
+  // 压暗成和游戏一致的夜色：先乘一层蓝，再盖一层深色
+  ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = '#5a6fd0'; ctx.fillRect(0, 0, V.w, V.h); ctx.restore();
+  ctx.fillStyle = 'rgba(7,11,34,.55)'; ctx.fillRect(0, 0, V.w, V.h);
+  if (!tileStat.warned && tileStat.bad >= 6 && tileStat.ok === 0) { tileStat.warned = true; toast('地图底图加载不出来，先用网格背景，不影响玩', 'bad'); }
+  ctx.fillStyle = 'rgba(220,226,255,.8)'; ctx.font = '10px -apple-system,sans-serif'; ctx.textAlign = 'right';
+  ctx.fillText('© OpenStreetMap 贡献者', V.w - 6, V.h - 5); ctx.textAlign = 'left';
 }
 
 /* ---------- 声音与震动 ---------- */
