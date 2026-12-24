@@ -164,6 +164,9 @@ th,td{padding:7px 6px;border-bottom:1px solid var(--line)}th{color:var(--mute);f
     </div></div>
   </div>
   <div class="wrap">
+    <section class="band" id="netband" style="display:none"><h2>真人联机</h2><p class="sub" id="netsub"></p>
+      <div class="row" style="margin-bottom:12px"><input id="joincode" maxlength="4" placeholder="房间码" autocapitalize="characters" autocomplete="off" style="width:130px;min-height:48px;font-size:20px;letter-spacing:.2em;text-transform:uppercase;border-radius:14px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);padding:0 14px"><button class="btn pri" id="joinbtn">加入房间</button><button class="btn" id="findnear">找附近的房间</button></div>
+      <div class="cards" id="netrooms"></div></section>
     <section class="band"><h2>附近正在招人</h2><p class="sub">有人开局后，附近的人会收到通知。加入后要在时限内走进游戏区。</p><div class="cards" id="nearby"></div></section>
     <section class="band"><h2>游戏</h2><p class="sub">所有游戏跑在同一套规则框架上：角色、虚拟物品、道具效果、贴身判定和胜负条件都能自由组合。</p><div class="cards" id="games"></div></section>
     <section class="band" style="display:none"><h2>我的测试记录</h2><p class="sub">每局都会在这台手机上记下 GPS 定位、抓捕计时、冷冻判定等数据。点开一条可以分享或导出，发给 Claude 分析。不会自动上传。</p><div class="cards" id="logs"></div></section>
@@ -234,6 +237,8 @@ th,td{padding:7px 6px;border-bottom:1px solid var(--line)}th{color:var(--mute);f
 <div class="sheet" id="sheet"><div id="sheetc"></div></div>
 <button id="push"><span class="pi"></span><span><b id="pusht"></b><span id="pushb"></span></span><small>现在</small></button>
 <div id="toasts"></div>
+<script src="firebase-config.js"></script>
+<script src="net.js"></script>
 <script>window.LBS_STANDALONE = true;</script>
 <script src="engine.js"></script>
 <script src="games.js"></script>

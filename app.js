@@ -41,7 +41,8 @@ const optsFor = gid => Object.assign({}, E.defaults(E.games[gid]), cfg.opts[gid]
 const maps = {};
 const mapFor = i => maps[i] || (maps[i] = SA ? E.makeMap(1, 480, true) : E.makeMap(PLACES[i].seed, 480));
 let gps = null;          // { lat, lng } 真实定位原点
-const origin = () => cfg.mode === 'gps' && gps ? gps : PLACES[cfg.place];
+const origin = () => ON.origin || (cfg.mode === 'gps' && gps ? gps : PLACES[cfg.place]);
+const ON = { code: null, host: false, origin: null };   // 联机状态，详见下面的联机部分
 /* 真实地图瓦片（独立版）：OpenStreetMap 标准底图，不需要 key，画完再压暗成夜色 */
 const tiles = new Map(), tileStat = { ok: 0, bad: 0, warned: false };
 function tileImg(z, x, y) {
@@ -255,6 +256,7 @@ function renderStore() {
   const ix = LOG.idx(), lb = $('#logs');
   if (lb) { lb.parentElement.style.display = ix.length ? '' : 'none';
     lb.innerHTML = ix.map(x => `<button class="card" data-log="${esc(x.id)}"><div class="meta"><b>${esc(E.games[x.game] ? E.games[x.game].short : x.game)}</b><span>${esc(new Date(x.started).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</span><span>${x.mode === 'gps' ? '真实 GPS' : '模拟'}</span><span>${x.n} 条</span></div><p>${esc(x.result || (x.over ? '已结束' : '没有正常结束'))}</p></button>`).join(''); }
+  renderNetBand();
   const g = $('#games'); g.innerHTML = '';
   for (const id of ['pacman', 'ctf']) {
     const d = E.games[id], c = document.createElement('div'); c.className = 'card';
@@ -274,7 +276,7 @@ document.addEventListener('click', e => {
   const o = e.target.closest('[data-open]'); if (o) { cfg.gid = o.dataset.open; openCreate(); return; }
   const r = e.target.closest('[data-rules]'); if (r) { rulesSheet(r.dataset.rules); return; }
   const j = e.target.closest('[data-join]'); if (j) { closeSheet(); joinNearby(+j.dataset.join); return; }
-  if (e.target.closest('[data-back]')) { stopLobby(); show('store'); }
+  if (e.target.closest('[data-back]')) { stopLobby(); if (ON.code) netLeave(); show('store'); }
 });
 // 附近有人开局的推送（模拟）
 let pushed = false;
@@ -320,13 +322,17 @@ function renderCreate() {
   cfg.players = Math.max(d.minPlayers, Math.min(12, cfg.players));
   $('#gseg').innerHTML = ['pacman', 'ctf'].map(id => `<button data-g="${id}" class="${id === cfg.gid ? 'on' : ''}">${esc(E.games[id].short)}</button>`).join('');
   $('#places').innerHTML = PLACES.map((p, i) => `<span class="chip ${i === cfg.place && cfg.mode === 'sim' ? 'on' : ''}" data-pl="${i}" role="button" tabindex="0">${esc(p.name)}</span>`).join('');
+  const online = cfg.net === 'online';
+  $('#go').textContent = online ? '创建联机房间' : '开局并通知附近玩家';
   $('#cform').innerHTML =
-    `<div class="f"><label><span>定位方式</span><span></span></label><div class="seg" id="mseg" style="margin-top:6px"><button data-m="sim" class="${cfg.mode === 'sim' ? 'on' : ''}">模拟（摇杆 + AI 玩家）</button><button data-m="gps" class="${cfg.mode === 'gps' ? 'on' : ''}">真实 GPS</button></div><small>真实 GPS 要你本人走动；其他玩家仍由 AI 扮演。</small></div>` +
+    `<div class="f"><label><span>玩法</span><span></span></label><div class="seg" id="nseg" style="margin-top:6px"><button data-n="solo" class="${online ? '' : 'on'}">单人（AI 陪玩）</button><button data-n="online" class="${online ? 'on' : ''}">真人联机</button></div><small>${online ? (SA ? (LBSNET.configured() ? '朋友用房间码或链接加入，房主的手机当裁判。人不够可以让 AI 补位。' : 'Firebase 还没配置，联机暂时用不了。') : '联机只在真机测试版里能用。') : '其他玩家由 AI 扮演。'}</small></div>` +
+    `<div class="f"><label><span>定位方式</span><span></span></label><div class="seg" id="mseg" style="margin-top:6px"><button data-m="sim" class="${cfg.mode === 'sim' ? 'on' : ''}">${online ? '摇杆（桌面测试）' : '模拟（摇杆 + AI 玩家）'}</button><button data-m="gps" class="${cfg.mode === 'gps' ? 'on' : ''}">真实 GPS</button></div><small>${online ? '大家都选真实 GPS 才是实地玩；摇杆方便在电脑上开几个窗口测试。' : '真实 GPS 要你本人走动；其他玩家仍由 AI 扮演。'}</small></div>` +
     rangeF('c-radius', '游戏区半径', cfg.radius, 50, 220, 10, '米', '拖动地图移动游戏区中心') +
-    rangeF('c-players', '人数（含你）', cfg.players, d.minPlayers, 12, 1, '人', `正式版最多 ${d.maxPlayers} 人；原型里其余由 AI 扮演`) +
+    rangeF('c-players', online ? '人数上限' : '人数（含你）', cfg.players, d.minPlayers, 12, 1, '人', online ? '开始时人不够最少人数，会用 AI 补齐' : `正式版最多 ${d.maxPlayers} 人；原型里其余由 AI 扮演`) +
+    (online ? `<div class="f"><label><span>AI 补位</span><span></span></label><div class="seg" id="fseg" style="margin-top:6px"><button data-fill="0" class="${cfg.fill ? '' : 'on'}">只要真人</button><button data-fill="1" class="${cfg.fill ? 'on' : ''}">补满到人数上限</button></div></div>` : '') +
     rangeF('c-minutes', '游戏时长', cfg.minutes, 2, 15, 1, '分钟') +
     rangeF('c-walkin', '入场时限', cfg.walkin, 20, 600, 5, '秒', '时限到还没走进游戏区的人只能观战') +
-    (cfg.gid === 'pacman' ? `<div class="f"><label><span>我的角色（试玩用）</span><span></span></label><div class="seg" id="rseg" style="margin-top:6px">${[['rand', '随机'], ['pac', '吃豆人'], ['ghost', '鬼']].map(([k, n]) => `<button data-r="${k}" class="${cfg.myRole === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>` : '');
+    (cfg.gid === 'pacman' && !online ? `<div class="f"><label><span>我的角色（试玩用）</span><span></span></label><div class="seg" id="rseg" style="margin-top:6px">${[['rand', '随机'], ['pac', '吃豆人'], ['ghost', '鬼']].map(([k, n]) => `<button data-r="${k}" class="${cfg.myRole === k ? 'on' : ''}">${n}</button>`).join('')}</div></div>` : '');
   $('#rform').innerHTML = d.options.map(op => op.type === 'select'
     ? `<div class="f"><label for="o-${op.k}"><span>${esc(op.label)}</span><span></span></label><select id="o-${op.k}" data-k="${op.k}">${op.choices.map(([v, n]) => `<option value="${v}" ${o[op.k] === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>`
     : rangeF('o-' + op.k, op.label, o[op.k], op.min, op.max, op.step, op.unit).replace('<input', `<input data-k="${op.k}"`)).join('');
@@ -358,6 +364,8 @@ $('#create').addEventListener('click', e => {
   const g = e.target.closest('[data-g]'); if (g) { cfg.gid = g.dataset.g; renderCreate(); return; }
   const pl = e.target.closest('[data-pl]'); if (pl) { cfg.place = +pl.dataset.pl; cfg.off = { x: 0, y: 0 }; if (cfg.mode === 'gps') cfg.mode = 'sim'; renderCreate(); return; }
   const r = e.target.closest('[data-r]'); if (r) { cfg.myRole = r.dataset.r; renderCreate(); return; }
+  const nb = e.target.closest('[data-n]'); if (nb) { cfg.net = nb.dataset.n; renderCreate(); return; }
+  const fb = e.target.closest('[data-fill]'); if (fb) { cfg.fill = fb.dataset.fill === '1'; renderCreate(); return; }
   const m = e.target.closest('[data-m]');
   if (m) {
     if (m.dataset.m === 'sim') { cfg.mode = 'sim'; renderCreate(); return; }
@@ -380,7 +388,7 @@ $('#create').addEventListener('click', e => {
   });
   box.addEventListener('pointerup', () => drag = null); box.addEventListener('pointercancel', () => drag = null);
 }
-$('#go').addEventListener('click', () => startLobby({ host: true }));
+$('#go').addEventListener('click', () => { if (cfg.net === 'online') { if (cfg.mode === 'gps') startCompass(); netCreateRoom(); } else startLobby({ host: true }); });
 
 /* ---------- 等人加入（模拟推送与加入） ---------- */
 let lob = null;
@@ -426,7 +434,7 @@ function lobbyTick() {
   if (!lob.host && lob.auto) setTimeout(() => cur === 'lobby' && lob && lob.list.length >= E.games[cfg.gid].minPlayers && launch(), Math.max(0, lob.auto - performance.now()));
 }
 function stopLobby() { if (lob) clearTimeout(lob.timer); }
-$('#lgo').addEventListener('click', () => { if (cfg.mode === 'gps') startCompass(); launch(); });
+$('#lgo').addEventListener('click', () => { if (cfg.mode === 'gps') startCompass(); if (ON.code) { if (ON.host) netStartGame(); return; } launch(); });
 function joinNearby(i) {
   const n = NEARBY[i];
   Object.assign(cfg, { gid: n.gid, place: n.place, off: { ...n.off }, radius: n.radius, players: n.need, walkin: n.walkin, minutes: n.minutes, mode: 'sim', myRole: 'rand' });
@@ -610,6 +618,318 @@ document.addEventListener('click', e => {
   if (dl) { const id = dl.dataset.dellog; try { localStorage.removeItem('lbs-log-' + id); } catch (e2) { } LOG.setIdx(LOG.idx().filter(i => i.id !== id)); closeSheet(); renderStore(); toast('已删除'); }
 });
 
+/* ---------- 真人联机（Firebase）：房间、位置同步、房主手机当裁判 ---------- */
+// 数据结构：rooms/{码}/meta · members/{uid} · pos/{uid} · inputs/{uid}/{id} · state（房主写的快照）；lobby/{geohash5}/{码} 供「附近的房间」
+const NS = { subs: [], meta: null, members: {}, pos: {}, seq: 0, recent: [], lastSeq: 0, lastBc: 0, lastPub: 0, lastSnapAt: 0, inq: [], nearby: {}, seenRooms: {}, myStart: null, lobbyWatch: null, gpsLL: null, seed: null, nearSubs: [], cell: null };
+const NETM = () => LBSNET;
+const toXY = (lat, lng) => { const o = origin(); return { x: (lng - o.lng) * 111320 * Math.cos(o.lat * Math.PI / 180), y: (lat - o.lat) * 111320 }; };
+const toLL = (x, y) => { const o = origin(); return { lat: +(o.lat + y / 111320).toFixed(7), lng: +(o.lng + x / (111320 * Math.cos(o.lat * Math.PI / 180))).toFixed(7) }; };
+const rp = s => 'rooms/' + ON.code + (s ? '/' + s : '');
+const myName = () => { try { return localStorage.getItem('lbs-name') || ''; } catch (e) { return ''; } };
+const r1 = v => Math.round(v * 10) / 10;
+function unsubAll() { for (const f of NS.subs) try { f(); } catch (e) { } NS.subs = []; }
+async function netEnsure() {
+  if (!SA) { toast('联机只在真机测试版里能用', 'bad'); return false; }
+  if (!LBSNET.configured()) { toast('Firebase 还没配置，联机暂时用不了', 'bad'); return false; }
+  try { await LBSNET.init(); return true; }
+  catch (e) { toast('连不上 Firebase：' + String(e && e.message || e).slice(0, 60), 'bad'); return false; }
+}
+function renderNetBand() {
+  const b = $('#netband'); if (!b) return;
+  b.style.display = SA ? '' : 'none'; if (!SA) return;
+  $('#netsub').textContent = LBSNET.configured()
+    ? '和朋友真的在街上玩：输入房间码，或者点开朋友发的链接。点「找附近的房间」会读取你的位置，看看附近有没有人开局。'
+    : 'Firebase 还没配置，联机暂时用不了。配置好后这里就能输入房间码加入。';
+  renderNetRooms();
+}
+function renderNetRooms() {
+  const box = $('#netrooms'); if (!box) return;
+  const now = Date.now(), list = [];
+  for (const c in NS.nearby) for (const code in (NS.nearby[c] || {})) { const r = NS.nearby[c][code]; if (r && now - r.created < 30 * 60000) list.push(Object.assign({ code }, r)); }
+  const here = NS.gpsLL;
+  box.innerHTML = list.map(r => `<div class="card"><div class="ghead"><div><h3>${esc((E.games[r.gid] || {}).short || r.gid)} · ${esc(r.code)}</h3><span class="tag">${esc(r.name || '有人')} 开的局</span></div></div>
+    <div class="meta"><span>已有 <b>${+r.n || 1} 人</b></span>${here ? `<span>距你约 <b>${Math.round(hyp((r.lng - here.lng) * 111320 * Math.cos(here.lat * Math.PI / 180), (r.lat - here.lat) * 111320) / 50) * 50} 米</b></span>` : ''}</div>
+    <div class="row"><button class="btn pri" data-netjoin="${esc(r.code)}">加入</button></div></div>`).join('');
+}
+async function findNearby() {
+  if (!await netEnsure()) return;
+  navigator.geolocation.getCurrentPosition(p => {
+    NS.gpsLL = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+    for (const f of NS.nearSubs) f(); NS.nearSubs = [];
+    const cells = LBSNET.cellsAround(NS.gpsLL.lat, NS.gpsLL.lng);
+    let first = true;
+    for (const c of cells) NS.nearSubs.push(LBSNET.a.on('lobby/' + c, v => {
+      NS.nearby[c] = v || {};
+      for (const code in NS.nearby[c]) {
+        const r = NS.nearby[c][code];
+        if (!NS.seenRooms[code] && r && r.host !== LBSNET.uid && Date.now() - r.created < 30 * 60000 && !first) {
+          $('#push .pi').innerHTML = svg('bell', '#17120a'); $('#pusht').textContent = `附近有人开了一局${(E.games[r.gid] || {}).short || ''}`;
+          $('#pushb').textContent = `${r.name || '有人'} 开的局，房间码 ${code}，点开加入`; $('#push').dataset.code = code;
+          $('#push').classList.add('on'); SFX.push(); buzz(60); setTimeout(() => $('#push').classList.remove('on'), 7000);
+        }
+        NS.seenRooms[code] = 1;
+      }
+      setTimeout(() => { first = false; }, 1500);
+      if (cur === 'store') renderNetRooms();
+    }));
+    toast('正在看附近的房间，有人开局会提示你', 'good');
+  }, () => toast('拿不到你的位置，可以直接输入房间码加入', 'bad'), { enableHighAccuracy: false, timeout: 10000 });
+}
+function netJoinPrompt(code) {
+  sheet(`<h3>加入房间 ${esc(code)}</h3><p class="sub">起个名字，选好定位方式。</p>
+    <input id="nick" maxlength="12" value="${esc(myName())}" placeholder="你的名字" style="width:100%;min-height:48px;font-size:17px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);padding:0 12px;margin-bottom:10px">
+    <div class="seg" style="margin-bottom:12px"><button data-jm="gps" class="on">真实 GPS（实地玩）</button><button data-jm="sim">摇杆（桌面测试）</button></div>
+    <div class="row"><button class="btn pri" id="dojoin" data-code="${esc(code)}" style="flex:1">加入</button><button class="btn" data-close>取消</button></div>`);
+}
+function namePrompt(then) {
+  if (myName()) { then(); return; }
+  sheet(`<h3>起个名字</h3><p class="sub">房间里的人会看到这个名字。</p><input id="nick" maxlength="12" placeholder="你的名字" style="width:100%;min-height:48px;font-size:17px;border-radius:12px;border:1px solid var(--line);background:var(--bg2);color:var(--ink);padding:0 12px;margin-bottom:10px"><button class="btn pri" id="nickok" style="width:100%">好了</button>`);
+  NS.afterName = then;
+}
+function saveNick() { const v = ($('#nick') && $('#nick').value || '').trim().slice(0, 12); if (!v) { toast('先起个名字', 'bad'); return false; } try { localStorage.setItem('lbs-name', v); } catch (e) { } return true; }
+document.addEventListener('click', e => {
+  const jm = e.target.closest('[data-jm]'); if (jm) { $$('[data-jm]').forEach(b => b.classList.toggle('on', b === jm)); return; }
+  if (e.target.id === 'nickok') { if (saveNick()) { closeSheet(); const f = NS.afterName; NS.afterName = null; f && f(); } return; }
+  if (e.target.id === 'dojoin') {
+    if (!saveNick()) return;
+    const m = ($$('[data-jm]').find(b => b.classList.contains('on')) || {}).dataset; cfg.mode = m && m.jm === 'sim' ? 'sim' : 'gps';
+    if (cfg.mode === 'gps') startCompass();
+    const code = e.target.dataset.code; closeSheet(); netJoin(code); return;
+  }
+  const nj = e.target.closest('[data-netjoin]'); if (nj) { netJoinPrompt(nj.dataset.netjoin); return; }
+  if (e.target.id === 'joinbtn') { const c = ($('#joincode').value || '').trim().toUpperCase(); if (!/^[A-Z0-9]{4}$/.test(c)) { toast('房间码是 4 位字母或数字', 'bad'); return; } netJoinPrompt(c); return; }
+  if (e.target.id === 'findnear') { findNearby(); return; }
+  if (e.target.id === 'copylink') { const u = netLink(); (navigator.clipboard ? navigator.clipboard.writeText(u) : Promise.reject()).then(() => toast('链接已复制，发给朋友就能加入', 'good')).catch(() => toast('复制失败，把房间码告诉朋友也行')); return; }
+  if (e.target.id === 'sharelink') { const u = netLink(); if (navigator.share) navigator.share({ title: '来走出去玩一局', text: `房间码 ${ON.code}`, url: u }).catch(() => { }); else toast('这个浏览器不能直接分享，点「复制链接」'); return; }
+});
+$('#push').addEventListener('click', e => { const c = $('#push').dataset.code; if (c) { e.stopImmediatePropagation(); $('#push').classList.remove('on'); delete $('#push').dataset.code; netJoinPrompt(c); } }, true);
+const netLink = () => location.origin + location.pathname + '#room=' + ON.code;
+
+async function netCreateRoom() {
+  if (!await netEnsure()) return;
+  namePrompt(async () => {
+    const o = PLACES[cfg.place], base = cfg.mode === 'gps' && gps ? gps : o, cl = Math.cos(base.lat * Math.PI / 180);
+    const center = { lat: +(base.lat + cfg.off.y / 111320).toFixed(7), lng: +(base.lng + cfg.off.x / (111320 * cl)).toFixed(7) };
+    let code = null;
+    for (let i = 0; i < 6 && !code; i++) { const c = LBSNET.newCode(); if (!await LBSNET.a.get('rooms/' + c + '/meta')) code = c; }
+    if (!code) { toast('没能创建房间，再试一次', 'bad'); return; }
+    ON.code = code; ON.host = true; ON.origin = center;
+    const metaCfg = { radius: cfg.radius, minutes: cfg.minutes, walkin: cfg.walkin, players: cfg.players, fill: !!cfg.fill, opts: optsFor(cfg.gid), hostName: myName() };
+    try {
+      await LBSNET.a.set(rp('meta'), { host: LBSNET.uid, gid: cfg.gid, phase: 'lobby', created: Date.now(), center, cfg: metaCfg });
+      await LBSNET.a.set(rp('members/' + LBSNET.uid), { name: myName(), joined: Date.now(), mode: cfg.mode });
+      NS.cell = LBSNET.geohash(center.lat, center.lng, 5);
+      await LBSNET.a.set('lobby/' + NS.cell + '/' + code, { host: LBSNET.uid, gid: cfg.gid, lat: center.lat, lng: center.lng, created: Date.now(), name: myName(), n: 1, need: cfg.players });
+      LBSNET.a.onDisconnectRemove('lobby/' + NS.cell + '/' + code);
+    } catch (e) { toast('创建房间失败：' + String(e && e.message || e).slice(0, 60), 'bad'); ON.code = null; ON.origin = null; return; }
+    enterNetLobby();
+  });
+}
+async function netJoin(code) {
+  if (!await netEnsure()) return;
+  const meta = await LBSNET.a.get('rooms/' + code + '/meta').catch(() => null);
+  if (!meta || meta.phase === 'closed') { toast(`没找到房间 ${code}`, 'bad'); return; }
+  const mine = await LBSNET.a.get('rooms/' + code + '/members/' + LBSNET.uid).catch(() => null);
+  if (meta.phase !== 'lobby' && !mine) { toast('这个房间已经开打了，等下一局', 'bad'); return; }
+  ON.code = code; ON.host = meta.host === LBSNET.uid; ON.origin = meta.center;
+  Object.assign(cfg, { gid: meta.gid, radius: meta.cfg.radius, minutes: meta.cfg.minutes, walkin: meta.cfg.walkin, net: 'online' });
+  try { await LBSNET.a.set(rp('members/' + LBSNET.uid), { name: myName(), joined: mine ? mine.joined : Date.now(), mode: cfg.mode }); }
+  catch (e) { toast('加入失败：' + String(e && e.message || e).slice(0, 60), 'bad'); ON.code = null; ON.origin = null; return; }
+  enterNetLobby();
+}
+function enterNetLobby() {
+  unsubAll(); S = null; NS.members = {}; NS.pos = {}; NS.lastSeq = 0; NS.lastSnapAt = 0;
+  const a = (Math.random() * TAU);
+  NS.myStart = { x: Math.cos(a) * (cfg.radius + 40), y: Math.sin(a) * (cfg.radius + 40) };
+  show('lobby'); history.replaceState(null, '', '#room=' + ON.code);
+  NS.subs.push(LBSNET.a.on(rp('meta'), m => {
+    NS.meta = m;
+    if (!m || m.phase === 'closed') { if (ON.code) { toast('房主关闭了这个房间', 'bad'); netLeave(true); quitToStore(); } return; }
+    if (m.phase === 'game' && m.seed && NS.seed !== m.seed && (!S || S.phase === 'over' || cur === 'lobby')) netBuildGame(m);
+    if (cur === 'lobby') renderNetLobby();
+  }));
+  NS.subs.push(LBSNET.a.on(rp('members'), v => { NS.members = v || {}; if (cur === 'lobby') renderNetLobby(); if (ON.host && NS.cell && NS.meta && NS.meta.phase === 'lobby') LBSNET.a.update('lobby/' + NS.cell + '/' + ON.code, { n: Object.keys(NS.members).length }).catch(() => { }); }));
+  NS.subs.push(LBSNET.a.on(rp('pos'), v => { NS.pos = v || {}; }));
+  if (!ON.host) NS.subs.push(LBSNET.a.on(rp('state'), v => { if (v && S && v.sd === NS.seed) applySnap(v); }));
+  // 等人阶段也上报位置，房间里的人能看到谁在往游戏区走
+  stopLobbyGps();
+  if (cfg.mode === 'gps' && navigator.geolocation) NS.lobbyWatch = navigator.geolocation.watchPosition(p => {
+    NS.gpsLL = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy };
+    if (Date.now() - NS.lastPub > 1500 && !S) { NS.lastPub = Date.now(); LBSNET.a.set(rp('pos/' + LBSNET.uid), Object.assign({ acc: r1(p.coords.accuracy || 0), t: Date.now() }, { lat: +p.coords.latitude.toFixed(7), lng: +p.coords.longitude.toFixed(7) })).catch(() => { }); }
+  }, () => toast('拿不到定位，检查一下定位权限', 'bad'), { enableHighAccuracy: true, maximumAge: 2000 });
+  else LBSNET.a.set(rp('pos/' + LBSNET.uid), Object.assign({ acc: 0, t: Date.now() }, toLL(NS.myStart.x, NS.myStart.y))).catch(() => { });
+  renderNetLobby();
+}
+function stopLobbyGps() { if (NS.lobbyWatch != null) { navigator.geolocation.clearWatch(NS.lobbyWatch); NS.lobbyWatch = null; } }
+function memberList() { return Object.entries(NS.members).map(([id, m]) => Object.assign({ id }, m)).sort((a, b) => a.joined - b.joined); }
+function renderNetLobby() {
+  if (!NS.meta) return;
+  const d = E.games[NS.meta.gid], ms = memberList(), n = ms.length, need = NS.meta.cfg.players;
+  $('#ltitle').textContent = `房间 ${ON.code} · ${d.short}`;
+  $('#lmeta').textContent = `半径 ${NS.meta.cfg.radius} 米 · ${NS.meta.cfg.minutes} 分钟`;
+  $('#lcount').textContent = `${n} 位真人${NS.meta.cfg.fill ? ` · 开始时 AI 补到 ${need} 人` : n < d.minPlayers ? ` · AI 会补到 ${d.minPlayers} 人` : ''}`;
+  $('#lprog').style.width = Math.min(100, n / need * 100) + '%';
+  $('#lnote').innerHTML = `把房间码 <b style="font-size:22px;letter-spacing:.15em;color:var(--y)">${esc(ON.code)}</b> 告诉朋友，或者发链接给他们。开始后每个人要在 <b>${NS.meta.cfg.walkin} 秒</b>内走进游戏区。
+    <span class="row" style="margin-top:10px"><button class="btn" id="sharelink">分享链接</button><button class="btn" id="copylink">复制链接</button></span>`;
+  const o = origin();
+  $('#plist').innerHTML = ms.map((m, i) => {
+    const q = NS.pos[m.id]; let dist = '';
+    if (q) { const xy = toXY(q.lat, q.lng); const dc = hyp(xy.x, xy.y) - NS.meta.cfg.radius; dist = dc <= 0 ? '已在游戏区' : `离游戏区 ${Math.round(dc)} 米`; }
+    return `<div class="pl"><span class="av" style="background:${AVC[i % AVC.length]}">${esc((m.name || '?').slice(0, 1))}</span><span>${esc(m.name || '?')}${m.id === NS.meta.host ? ' <span class="tag">房主</span>' : ''}${m.id === LBSNET.uid ? ' <span class="tag">你</span>' : ''}</span><small>${m.mode === 'sim' ? '摇杆 · ' : ''}${dist || '还没有位置'}</small></div>`;
+  }).join('');
+  const b = $('#lgo');
+  if (ON.host) { b.disabled = NS.meta.phase !== 'lobby'; b.textContent = n < 2 ? '开始（会用 AI 补位）' : '开始，大家入场'; }
+  else { b.disabled = true; b.textContent = NS.meta.phase === 'over' ? '等房主开下一局…' : '等房主开始…'; }
+}
+function drawNetLobby(now) {
+  const cv = $('#lc'); if (!cv.offsetParent || !NS.meta) return;
+  const { ctx, w, h } = fit(cv), R = NS.meta.cfg.radius, M = mapFor(0);
+  const sc = Math.min(w, h) / ((R + 70) * 2.1), W = view(0, 0, sc, w, h);
+  drawMap(ctx, M, W, 0); drawZone(ctx, W, { x: 0, y: 0 }, R, E.games[NS.meta.gid].color, true);
+  memberList().forEach((m, i) => {
+    const q = NS.pos[m.id]; if (!q) return; const xy = toXY(q.lat, q.lng), x = W.x(xy.x), y = W.y(xy.y), col = AVC[i % AVC.length];
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, m.id === LBSNET.uid ? 7 : 5, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#e8ecff'; ctx.font = '12px -apple-system,sans-serif'; ctx.textAlign = 'center'; ctx.fillText(m.id === LBSNET.uid ? '你' : m.name, x, y - 10);
+  });
+  const r = ((now / 1000) % 2.5) / 2.5;
+  ctx.strokeStyle = `rgba(255,210,63,${.5 * (1 - r)})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(W.x(0), W.y(0), r * Math.max(w, h) * .7, 0, TAU); ctx.stroke();
+}
+async function netStartGame() {
+  if (!ON.host || !NS.meta || NS.meta.phase !== 'lobby') return;
+  const d = E.games[NS.meta.gid], ms = memberList();
+  const roster = ms.map(m => ({ id: m.id, name: m.name || '?', bot: false, mode: m.mode || 'gps' }));
+  const want = NS.meta.cfg.fill ? Math.max(NS.meta.cfg.players, d.minPlayers) : d.minPlayers;
+  const pool = NAMES.filter(x => !roster.some(r => r.name === x));
+  for (let i = 0; roster.length < want; i++) roster.push({ id: 'b' + (i + 1), name: 'AI·' + (pool[i] || i + 1), bot: true });
+  const seed = 1 + Math.floor(Math.random() * 1e9);
+  try { await LBSNET.a.update(rp('meta'), { phase: 'game', seed, roster, startedAt: Date.now() }); }
+  catch (e) { toast('开始失败：' + String(e && e.message || e).slice(0, 60), 'bad'); return; }
+  if (NS.cell) LBSNET.a.remove('lobby/' + NS.cell + '/' + ON.code).catch(() => { });
+}
+function netBuildGame(m) {
+  const c = m.cfg, R = c.radius, roster = m.roster || [];
+  NS.seed = m.seed; NS.seq = 0; NS.recent = []; NS.lastSeq = 0; NS.inq = []; NS.lastBc = 0; NS.lastSnapAt = Date.now();
+  stopLobbyGps();
+  if (cfg.mode === 'gps' && !gps) gps = Object.assign({}, ON.origin);
+  const rr = E.rng(m.seed * 13 + 5);
+  const players = roster.map(r => {
+    let x, y; const q = NS.pos[r.id];
+    if (r.id === LBSNET.uid && cfg.mode !== 'gps') { x = NS.myStart.x; y = NS.myStart.y; }
+    else if (q) { const xy = toXY(q.lat, q.lng); x = xy.x; y = xy.y; }
+    else { const a = rr() * TAU, dd = R + 15 + rr() * 45; x = Math.cos(a) * dd; y = Math.sin(a) * dd; }
+    return { id: r.id, name: r.id === LBSNET.uid ? '你' : r.name, isBot: !!r.bot, isMe: r.id === LBSNET.uid, x, y, remote: !r.bot && r.id !== LBSNET.uid };
+  });
+  const opts = Object.assign(E.defaults(E.games[m.gid]), c.opts || {}, { time: c.minutes * 60 });
+  const anyGps = roster.some(r => !r.bot && r.mode !== 'sim');
+  S = E.create(m.gid, { seed: m.seed, map: E.makeMap(1, 480, true), center: { x: 0, y: 0 }, radius: R, players, opts, walkin: c.walkin, tol: anyGps ? 4 : 1.5, autoStart: true });
+  me = E.P(S, LBSNET.uid);
+  if (!me) { toast('你不在这局的名单里，只能等下一局', 'bad'); S = null; return; }
+  let gi = 0; for (const p of S.players) p.gcol = GHOST[gi++ % GHOST.length];
+  fx = []; target = null; speed = 1; spectate = false; seenAct = ''; $('#spd').style.display = 'none';
+  const gp = cfg.mode === 'gps';
+  $('#joy').style.display = gp ? 'none' : '';
+  if (gp) startGps();
+  keepAwake();
+  V = view(me.x, me.y, zoom, 1, 1);
+  LOG.start(S, { room: ON.code, role: ON.host ? 'host' : 'client', online: true, roster });
+  if (ON.host) {
+    for (const r of roster) if (!r.bot && r.id !== LBSNET.uid) NS.subs.push(LBSNET.a.onChild(rp('inputs/' + r.id), (k, v) => { if (v) { NS.inq.push(Object.assign({ uid: r.id }, v)); LBSNET.a.remove(rp('inputs/' + r.id + '/' + k)).catch(() => { }); } }));
+    if (SA) loadRoads(S);
+  }
+  show('play'); $('#ov').classList.remove('on'); renderInv(); lastT = performance.now();
+  toast(gp ? '联机开始：走到游戏区里去' : '联机开始：用摇杆走进黄色虚线圈', 'good');
+}
+// 房主：把别人的位置和操作喂给引擎
+function hostBeforeStep() {
+  for (const p of S.players) {
+    if (!p.remote) continue;
+    const q = NS.pos[p.id]; if (!q) continue;
+    const xy = toXY(q.lat, q.lng); p.x = xy.x; p.y = xy.y; if (q.hd != null) p.hd = q.hd; p.acc = q.acc; p.posT = q.t;
+  }
+  const inq = NS.inq.splice(0);
+  for (const it of inq) {
+    const p = E.P(S, it.uid); if (!p) continue;
+    let r;
+    if (it.type === 'use') { let i = p.inv[it.slot] === it.item ? it.slot : p.inv.indexOf(it.item); r = i < 0 ? { ok: false, msg: '这个道具已经没有了' } : E.useItem(S, it.uid, i, it.target); }
+    else if (it.type === 'act' && S.def.act) r = S.def.act(S, it.uid, it.id);
+    else r = { ok: false, msg: '房主这边不认识这个操作' };
+    LOG.add('netInput', { from: it.uid, type: it.type, item: it.item, target: it.target, ok: r.ok, msg: r.msg || '' });
+    if (!r.ok) E.ev(S, 'reject', { p: it.uid, msg: r.msg });
+  }
+}
+function hostQueueEvent(ev) { ev.seq = ++NS.seq; NS.recent.push(ev); if (NS.recent.length > 60) NS.recent.shift(); }
+function snap() {
+  const holds = {}; for (const k in S.holds) { const h = S.holds[k]; holds[k] = { rule: h.rule, a: h.a, b: h.b, t: +h.t.toFixed(2), need: h.need }; }
+  const flag = {}; if (S.flag) for (const t in S.flag) if (S.flag[t]) flag[t] = S.flag[t].id;
+  return {
+    sd: NS.seed, at: Date.now(), t: +S.t.toFixed(2), ph: S.phase, pt: +S.phaseT.toFixed(2), w: S.winner || null, r: S.reason || '',
+    fl: S.fruitLeft == null ? null : S.fruitLeft, ft: S.fruitTotal || null, home: S.home || null, base: S.base || null, ax: S.ax == null ? null : S.ax, ay: S.ay == null ? null : S.ay,
+    cap: S.captain || null, sc: S.score || null, flag, holds,
+    P: S.players.map(p => ({ id: p.id, x: r1(p.x), y: r1(p.y), hd: +(p.hd || 0).toFixed(2), role: p.role, team: p.team, al: p.alive, dd: p.dead, o: p.out, dn: p.down, inv: p.inv, st: p.st, s: p.stats, in: p.inside, oT: +(p.outT || 0).toFixed(1), tr: p.traps == null ? null : p.traps })),
+    N: S.ents.map(e => ({ id: e.id, ty: e.type, k: e.kind || null, x: r1(e.x), y: r1(e.y), v: e.v == null ? null : e.v, tm: e.team || null, c: e.carrier || null, dt: e.dropT == null ? null : e.dropT, h: e.home || null, sn: e.seen || null })),
+    ev: NS.recent.slice(-40).map(e => Object.assign({}, e))
+  };
+}
+// 客户端：用房主的快照覆盖本地状态
+function applySnap(v) {
+  NS.lastSnapAt = Date.now();
+  Object.assign(S, { t: v.t, phase: v.ph, phaseT: v.pt, winner: v.w, reason: v.r || '', home: v.home || undefined, base: v.base || undefined, captain: v.cap || undefined, score: v.sc || {} });
+  if (v.fl != null) { S.fruitLeft = v.fl; S.fruitTotal = v.ft; }
+  if (v.ax != null) { S.ax = v.ax; S.ay = v.ay; }
+  S.holds = {}; for (const k in (v.holds || {})) S.holds[k] = Object.assign({}, v.holds[k]);
+  S.ents = (v.N || []).map(e => ({ id: e.id, type: e.ty, kind: e.k || undefined, x: e.x, y: e.y, v: e.v, team: e.tm || undefined, carrier: e.c || null, dropT: e.dt == null ? null : e.dt, home: e.h || undefined, seen: e.sn || {} }));
+  if (v.flag) { S.flag = {}; for (const t in v.flag) S.flag[t] = S.ents.find(e => e.id === v.flag[t]) || null; }
+  for (const q of (v.P || [])) {
+    const p = E.P(S, q.id); if (!p) continue;
+    Object.assign(p, { role: q.role, team: q.team, alive: q.al !== false, dead: !!q.dd, out: !!q.o, down: q.dn || null, inv: q.inv || [], st: q.st || {}, stats: q.s || p.stats, inside: !!q.in, outT: q.oT || 0 });
+    if (q.tr != null) p.traps = q.tr;
+    if (p.isMe) continue;
+    if (p.tx == null) { p.x = q.x; p.y = q.y; }
+    p.tx = q.x; p.ty = q.y; p.hd = q.hd;
+  }
+  for (const e of (v.ev || [])) if (e.seq > NS.lastSeq) { NS.lastSeq = e.seq; S.events.push(e); }
+}
+function clientFrame(dt) {
+  if (S.phase !== 'over') { S.t += dt; S.phaseT += dt; }
+  const k = Math.min(1, dt * 6);
+  for (const p of S.players) if (!p.isMe && p.tx != null) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; }
+}
+function netInput(o) { LBSNET.a.push(rp('inputs/' + LBSNET.uid), Object.assign({ t: Date.now() }, o)); }
+function netFrame() {
+  const now = Date.now();
+  if (!ON.host) {
+    if (now - NS.lastPub > (cfg.mode === 'gps' ? 1000 : 500) && me && !me.out) {
+      NS.lastPub = now;
+      LBSNET.a.set(rp('pos/' + LBSNET.uid), Object.assign({ acc: r1(me.acc || 0), hd: +(me.hd || 0).toFixed(2), t: now }, toLL(me.x, me.y))).catch(() => { });
+    }
+    if (S.phase !== 'over' && now - NS.lastSnapAt > 15000 && !NS.staleWarned) { NS.staleWarned = true; toast('很久没收到房主的数据了，可能房主断网了', 'bad'); }
+    if (now - NS.lastSnapAt < 5000) NS.staleWarned = false;
+    return;
+  }
+  if (now - NS.lastBc > 350 || (S.phase === 'over' && !NS.finalSent)) {
+    NS.lastBc = now; if (S.phase === 'over') NS.finalSent = true;
+    LBSNET.a.set(rp('state'), snap()).catch(() => { });
+  }
+}
+function netEndGame() { NS.finalSent = false; LBSNET.a.update(rp('meta'), { phase: 'over' }).catch(() => { }); }
+async function netAgain() {
+  stopGps();
+  if (ON.host) {
+    await LBSNET.a.update(rp('meta'), { phase: 'lobby', seed: null, roster: null }).catch(() => { });
+    if (NS.cell && NS.meta) LBSNET.a.set('lobby/' + NS.cell + '/' + ON.code, { host: LBSNET.uid, gid: NS.meta.gid, lat: NS.meta.center.lat, lng: NS.meta.center.lng, created: Date.now(), name: myName(), n: Object.keys(NS.members).length, need: NS.meta.cfg.players }).catch(() => { });
+  }
+  enterNetLobby();
+}
+function netLeave(silent) {
+  const code = ON.code; if (!code) return;
+  unsubAll(); stopLobbyGps();
+  if (ON.host) { LBSNET.a.update('rooms/' + code + '/meta', { phase: 'closed' }).catch(() => { }); if (NS.cell) LBSNET.a.remove('lobby/' + NS.cell + '/' + code).catch(() => { }); }
+  else if (NS.meta && NS.meta.phase === 'lobby' && !silent) LBSNET.a.remove('rooms/' + code + '/members/' + LBSNET.uid).catch(() => { });
+  ON.code = null; ON.host = false; ON.origin = null; NS.meta = null; NS.seed = null; NS.cell = null;
+  if (/room=/.test(location.hash)) history.replaceState(null, '', location.pathname);
+}
+function quitToStore() { stopGps(); S = null; show('store'); }
+
 /* ---------- 游戏 ---------- */
 let S = null, me = null, V = null, zoom = 3.4, speed = 1, joy = { x: 0, y: 0 }, keys = {}, fx = [], shake = 0, target = null, watch = null, lastWarn = 0, lastT = 0, spectate = false, seenAct = '';
 function launch() {
@@ -640,8 +960,9 @@ function startGps() {
   stopGps();
   watch = navigator.geolocation.watchPosition(p => {
     if (!S || !me) return;
-    me.x = (p.coords.longitude - gps.lng) * 111320 * Math.cos(gps.lat * Math.PI / 180);
-    me.y = (p.coords.latitude - gps.lat) * 111320;
+    const o = origin();
+    me.x = (p.coords.longitude - o.lng) * 111320 * Math.cos(o.lat * Math.PI / 180);
+    me.y = (p.coords.latitude - o.lat) * 111320;
     me.acc = p.coords.accuracy;
     const c = p.coords, ts = p.timestamp || Date.now(), g = me.gpsk || (me.gpsk = {});
     let spdC = null;
@@ -660,7 +981,7 @@ let wl = null;
 function keepAwake() { try { if (navigator.wakeLock && !wl) navigator.wakeLock.request('screen').then(l => { wl = l; l.addEventListener('release', () => { wl = null; }); }).catch(() => { }); } catch (e) { } }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cur === 'play' && S) keepAwake(); });
 function stopGps() { if (watch != null) { navigator.geolocation.clearWatch(watch); watch = null; } }
-function quitGame() { if (LOG.cur && S && S.phase !== 'over') { LOG.add('quit', { ph: S.phase }); LOG.save(true); } stopGps(); if (wl) { wl.release().catch(() => { }); wl = null; } S = null; show('store'); }
+function quitGame() { if (LOG.cur && S && S.phase !== 'over') { LOG.add('quit', { ph: S.phase }); LOG.save(true); } if (ON.code) netLeave(); stopGps(); if (wl) { wl.release().catch(() => { }); wl = null; } S = null; show('store'); }
 $('#quit').addEventListener('click', () => {
   if (S && S.phase !== 'over') sheet(`<h3>退出这局？</h3><p class="sub">退出后这局对你来说就结束了。</p><div class="row"><button class="btn red" id="qy" style="flex:1">退出</button><button class="btn" data-close>继续玩</button></div>`);
   else quitGame();
@@ -697,26 +1018,29 @@ $('#inv').addEventListener('click', e => {
   const b = e.target.closest('[data-slot]'); if (!b || !S) return;
   const i = +b.dataset.slot, k = me.inv[i], it = E.itemDef(S, k);
   if (it.target === 'player') {
-    const ts = E.targets(S, 'me', i);
+    const ts = E.targets(S, me.id, i);
     target = { slot: i, k };
     sheet(`<h3>${esc(it.name)}</h3><p class="sub">${esc(it.desc)}</p>${ts.length ? ts.map(t => `<button class="btn" data-tgt="${esc(t.id)}" style="width:100%;margin:4px 0;justify-content:space-between"><span>${esc(t.name)}</span><span style="color:var(--mute)">${t.d.toFixed(1)} 米</span></button>`).join('') : `<p class="notice">${it.range} 米内没有可以选的对手。地图上的圆圈就是 ${it.range} 米范围，靠近一点再试。</p>`}<button class="btn" data-close style="width:100%;margin-top:8px">取消</button>`);
     return;
   }
-  const r = E.useItem(S, 'me', i);
+  if (ON.code && !ON.host) { netInput({ type: 'use', slot: i, item: k }); LOG.add('myUse', { item: k, sent: true }); return; }
+  const r = E.useItem(S, me.id, i);
   LOG.add('myUse', { item: k, ok: r.ok, msg: r.msg || '' });
   if (!r.ok) toast(r.msg, 'bad'); else { toast(it.name + (r.n != null ? `：收走 ${r.n} 个` : ' 已启用'), 'good'); SFX.pick(); }
   renderInv();
 });
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-tgt]'); if (!b || !S || !target) return;
-  const r = E.useItem(S, 'me', target.slot, b.dataset.tgt);
+  if (ON.code && !ON.host) { netInput({ type: 'use', slot: target.slot, item: target.k, target: b.dataset.tgt }); LOG.add('myUse', { item: target.k, target: b.dataset.tgt, sent: true }); closeSheet(); target = null; return; }
+  const r = E.useItem(S, me.id, target.slot, b.dataset.tgt);
   { const tp = E.P(S, b.dataset.tgt); LOG.add('myUse', { item: target.k, target: b.dataset.tgt, d: tp ? +E.dist(me, tp).toFixed(2) : null, ok: r.ok, msg: r.msg || '' }); }
   closeSheet(); target = null;
   if (!r.ok) toast(r.msg, 'bad'); renderInv();
 });
 $('#acts').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b || !S) return;
-  const r = S.def.act(S, 'me', b.dataset.act);
+  if (ON.code && !ON.host) { netInput({ type: 'act', id: b.dataset.act }); seenAct = ''; return; }
+  const r = S.def.act(S, me.id, b.dataset.act);
   if (!r.ok) toast(r.msg, 'bad'); else { SFX.pick(); toast(b.dataset.act === 'flag' ? '战旗插好了，对方看不到它' : '陷阱埋好了，对方看不到它', 'good'); }
   seenAct = '';
 });
@@ -746,7 +1070,7 @@ function handle(ev) {
       burst(p.x, p.y, '#7fe3ff', 18, 7);
       const why = ev.cause === 'trap' ? '踩中陷阱' : `被 ${nm(ev.by)} 冷冻`;
       if (mine) { SFX.freeze(); buzz([80, 60, 80]); toast(`你${why}了，别动！`, 'ice'); }
-      else if (ev.by === 'me') toast(`冻住了 ${p.name}`, 'ice');
+      else if (ev.by === me.id) toast(`冻住了 ${p.name}`, 'ice');
       else if (E.canSee(S, me, p)) toast(`${p.name} ${why}`, 'ice');
       break;
     }
@@ -754,7 +1078,7 @@ function handle(ev) {
       burst(p.x, p.y, ev.cause === 'chomped' ? '#2b44ff' : '#ff4d5e', 24, 9);
       const txt = { caught: `被 ${nm(ev.by)} 抓住了`, chomped: `被 ${nm(ev.by)} 反抓，回鬼屋复活`, 'moved-frozen': '冻住时乱动，出局', 'left-area': '离开游戏区太久，出局', tagged: `被 ${nm(ev.by)} 抓住，回大本营复活` }[ev.cause] || '出局';
       if (mine) { SFX.caught(); buzz([200, 80, 200]); shake = .6; toast('你' + txt, 'bad'); if (me.dead) setTimeout(() => toast('你已经出局，现在可以看到所有人（观战）'), 1200); }
-      else { toast(`${p.name} ${txt}`, ev.by === 'me' ? 'good' : ''); if (ev.by === 'me') SFX.good(); }
+      else { toast(`${p.name} ${txt}`, ev.by === me.id ? 'good' : ''); if (ev.by === me.id) SFX.good(); }
       break;
     }
     case 'revive': if (mine) toast('复活了，5 秒护盾', 'good'); break;
@@ -765,13 +1089,16 @@ function handle(ev) {
     case 'score': toast(`${ev.team === 'red' ? '红队' : '蓝队'}得分！${nm(ev.p)} 把旗带回了家`, ev.team === me.team ? 'good' : 'bad'); SFX.good(); break;
     case 'trap': burst(ev.x, ev.y, '#ff8bd1', 16, 6); break;
     case 'flagAuto': if (ev.team === me.team) toast('布阵时没人插旗，系统把旗放在了大本营'); break;
-    case 'over': LOG.finish(S); setTimeout(endScreen, 900); break;
+    case 'reject': if (mine) toast(ev.msg || '没成功', 'bad'); break;
+    case 'use': if (mine && ON.code && !ON.host) { toast(itemName(ev.item) + (ev.n != null ? `：收走 ${ev.n} 个` : ' 已启用'), 'good'); SFX.pick(); } break;
+    case 'flagSet': case 'trapSet': if (mine && ON.code && !ON.host) { SFX.pick(); toast(ev.type === 'flagSet' ? '战旗插好了，对方看不到它' : '陷阱埋好了，对方看不到它', 'good'); } break;
+    case 'over': LOG.finish(S); if (ON.code && ON.host) netEndGame(); setTimeout(endScreen, 900); break;
   }
 }
 function reveal() {
   const d = S.def, r = d.roles[me.role];
   const col = S.gid === 'ctf' ? TEAM[me.team] : me.role === 'ghost' ? me.gcol : '#ffd23f';
-  ov(`<canvas id="rc" width="240" height="240"></canvas><h2 style="color:${col}">你是${esc(r.name)}</h2><p>${esc(r.goal)}</p>${S.gid === 'ctf' ? `<p class="sub">${S.captain[me.team] === 'me' ? '你是旗手：走到自己半场，找个隐蔽位置插旗。' : '队友负责插旗，你可以埋陷阱。'}</p>` : ''}<button class="btn pri" id="ovx" style="width:100%">出发</button>`);
+  ov(`<canvas id="rc" width="240" height="240"></canvas><h2 style="color:${col}">你是${esc(r.name)}</h2><p>${esc(r.goal)}</p>${S.gid === 'ctf' ? `<p class="sub">${S.captain[me.team] === me.id ? '你是旗手：走到自己半场，找个隐蔽位置插旗。' : '队友负责插旗，你可以埋陷阱。'}</p>` : ''}<button class="btn pri" id="ovx" style="width:100%">出发</button>`);
   const c = $('#rc').getContext('2d'); c.scale(2, 2);
   if (S.gid === 'ctf') flagS(c, 50, 100, 34, col, 0); else if (me.role === 'ghost') ghost(c, 60, 62, 40, col, 0, 0); else pac(c, 60, 60, 40, 0, .1);
   SFX.good(); buzz(100);
@@ -780,7 +1107,7 @@ function reveal() {
 function ov(html) { $('#ovc').innerHTML = html; $('#ov').classList.add('on'); }
 document.addEventListener('click', e => {
   if (e.target.id === 'ovx') $('#ov').classList.remove('on');
-  if (e.target.id === 'again') { $('#ov').classList.remove('on'); startLobby({ host: true }); }
+  if (e.target.id === 'again') { $('#ov').classList.remove('on'); if (ON.code) netAgain(); else startLobby({ host: true }); }
   if (e.target.id === 'home') { $('#ov').classList.remove('on'); quitGame(); }
 });
 function endScreen() {
@@ -802,7 +1129,7 @@ function frame(now) {
   else if (cur === 'play' && S) { stepGame(rdt); drawGame(now / 1000); }
 }
 function stepGame(rdt) {
-  const dt = rdt * (cfg.mode === 'gps' ? 1 : speed);
+  const dt = rdt * (cfg.mode === 'gps' || ON.code ? 1 : speed);
   if (cfg.mode !== 'gps' || !gps) {
     let vx = joy.x, vy = joy.y;
     if (keys.ArrowLeft || keys.a) vx = -1; if (keys.ArrowRight || keys.d) vx = 1; if (keys.ArrowUp || keys.w) vy = 1; if (keys.ArrowDown || keys.s) vy = -1;
@@ -816,8 +1143,13 @@ function stepGame(rdt) {
     else if (g.crs != null && now - g.crsT < 15000) { me.hd = deg2hd(g.crs); me.hdSrc = 'crs'; }
     else me.hdSrc = null;
   }
-  let left = dt; while (left > 0) { const d = Math.min(.1, left); E.step(S, d); left -= d; }
-  for (const ev of S.events.splice(0)) handle(ev);
+  if (ON.code && !ON.host) clientFrame(dt);
+  else {
+    if (ON.code) hostBeforeStep();
+    let left = dt; while (left > 0) { const d = Math.min(.1, left); E.step(S, d); left -= d; }
+  }
+  for (const ev of S.events.splice(0)) { if (ON.code && ON.host) hostQueueEvent(ev); handle(ev); }
+  if (ON.code) netFrame();
   LOG.tick(S, me);
   renderInv(); hud();
 }
@@ -852,8 +1184,8 @@ function hud() {
     if (off && performance.now() - lastWarn > 350) { lastWarn = performance.now(); SFX.warn(); buzz(40); }
   } else for (const k in S.holds) {
     const h = S.holds[k];
-    if (h.b === 'me') { al = `<div><big>${Math.max(0, h.need - h.t).toFixed(1)}</big>${esc(nm(h.a))} 贴着你！快跑</div>`; if (performance.now() - lastWarn > 300) { lastWarn = performance.now(); SFX.warn(); buzz(30); } break; }
-    if (h.a === 'me') { al = `<div class="ice"><big>${Math.round(h.t / h.need * 100)}%</big>正在抓 ${esc(nm(h.b))}，贴住别放</div>`; break; }
+    if (h.b === me.id) { al = `<div><big>${Math.max(0, h.need - h.t).toFixed(1)}</big>${esc(nm(h.a))} 贴着你！快跑</div>`; if (performance.now() - lastWarn > 300) { lastWarn = performance.now(); SFX.warn(); buzz(30); } break; }
+    if (h.a === me.id) { al = `<div class="ice"><big>${Math.round(h.t / h.need * 100)}%</big>正在抓 ${esc(nm(h.b))}，贴住别放</div>`; break; }
   }
   $('#alert').innerHTML = al;
   // 夺旗布阵按钮
@@ -983,6 +1315,7 @@ function drawHero(dt) {
 }
 let burstHero = [];
 function drawLobby(now) {
+  if (ON.code) { drawNetLobby(now); return; }
   const cv = $('#lc'); if (!cv.offsetParent || !lob) return;
   const { ctx, w, h } = fit(cv), gp = cfg.mode === 'gps';
   const M = gp ? E.makeMap(1, 480, true) : mapFor(cfg.place);
@@ -1011,8 +1344,9 @@ addEventListener('resize', () => { if (cur === 'create') drawCreate(); });
 function boot(data) {
   if (data && data.cfg) { try { cfg = Object.assign(cfg, data.cfg, { mode: 'sim' }); } catch (e) { } }
   show('store'); requestAnimationFrame(t => { lastT = t; frame(t); });
+  const m = /room=([A-Za-z0-9]{4})/.exec(location.hash || ''); if (m && SA) setTimeout(() => netJoinPrompt(m[1].toUpperCase()), 300);
 }
-window.LBS_DEBUG = () => ({ S, me, LOG, logCsv });   // 测试和排查用
+window.LBS_DEBUG = () => ({ S, me, LOG, logCsv, ON, NS });   // 测试和排查用
 if (hot) hot.snapshot(() => ({ cfg }));
 hot && hot.ready ? hot.ready(boot) : boot(hot && hot.data || {});
 }
