@@ -3,7 +3,7 @@
  * 不要把服务账号密钥（service account）放在这里。
  * 没填之前，联机功能会显示「还没配置」，单人模式照常能玩。
  */
-window.FIREBASE_CONFIG = null;
+window.FIREBASE_CONFIG = { apiKey: "AIzaSyCeSJmqi23ApyZdToEhpvr7A6wW5sLmn-A", authDomain: "rman-ada93.firebaseapp.com", databaseURL: "https://rman-ada93-default-rtdb.firebaseio.com", projectId: "rman-ada93", storageBucket: "rman-ada93.firebasestorage.app", messagingSenderId: "102844683804", appId: "1:102844683804:web:aacc4f3c7c916c016fb1d9" };
 /* 示例格式：
 window.FIREBASE_CONFIG = {
   apiKey: "AIza...",
