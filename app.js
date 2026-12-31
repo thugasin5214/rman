@@ -97,7 +97,109 @@ const SFX = {
   good: () => { tone(523, .1, 'square', .05); setTimeout(() => tone(659, .1, 'square', .05), 100); setTimeout(() => tone(784, .18, 'square', .05), 200); },
   push: () => { tone(1046, .09, 'sine', .06); setTimeout(() => tone(1318, .14, 'sine', .06), 110); }
 };
-const buzz = p => { try { navigator.vibrate && navigator.vibrate(p); } catch (e) { } };
+const buzz = p => { if (!VS.vib) return; try { navigator.vibrate && navigator.vibrate(p); } catch (e) { } };
+
+/* ---------- 语音播报和震动：戴耳机边跑边听，不用一直看屏幕。台词在 voice.js ---------- */
+const VO = window.LBSVOICE || null;
+const CANVIB = !!(navigator.vibrate && typeof navigator.vibrate === 'function');
+const TTS = window.speechSynthesis && window.SpeechSynthesisUtterance ? window.speechSynthesis : null;
+const VS = Object.assign({ voice: true, vib: true, every: 20, rate: 1.1 }, (() => { try { return JSON.parse(localStorage.getItem('lbs-voice') || '{}'); } catch (e) { return {}; } })());
+const saveVS = () => { try { localStorage.setItem('lbs-voice', JSON.stringify(VS)); } catch (e) { } };
+const SAY = { q: [], voice: null, primed: false, busy: false, busyAt: 0, last: {} };
+function pickVoice() {
+  if (!TTS) return;
+  const vs = (TTS.getVoices && TTS.getVoices()) || [];
+  SAY.voice = vs.find(v => /^zh[-_]CN/i.test(v.lang) && v.localService) || vs.find(v => /^zh[-_]CN/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang) && !/HK|TW|yue/i.test(v.lang)) || vs.find(v => /^zh/i.test(v.lang)) || null;
+}
+if (TTS) { pickVoice(); try { if (TTS.addEventListener) TTS.addEventListener('voiceschanged', pickVoice); else TTS.onvoiceschanged = pickVoice; } catch (e) { } }
+// iPhone 要在一次点按里先说过一句，之后才能自己开口：第一次点屏幕时悄悄说一个空格
+function primeSpeech() {
+  if (!TTS || SAY.primed) return; SAY.primed = true;
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; u.lang = 'zh-CN'; TTS.speak(u); } catch (e) { }
+}
+for (const k of ['pointerdown', 'touchend', 'click']) addEventListener(k, primeSpeech, { capture: true });
+function pumpSay() {
+  if (!TTS) return;
+  if (SAY.busy && performance.now() - SAY.busyAt < 12000) return;   // 有的手机说完不报 onend，12 秒兜底
+  const it = SAY.q.shift(); if (!it) { SAY.busy = false; return; }
+  try {
+    const u = new SpeechSynthesisUtterance(it.text);
+    u.lang = SAY.voice ? SAY.voice.lang : 'zh-CN'; if (SAY.voice) u.voice = SAY.voice;
+    u.rate = VS.rate || 1.1; u.volume = 1;
+    const done = () => { if (SAY.cur !== u) return; SAY.cur = null; SAY.busy = false; setTimeout(pumpSay, 120); };
+    u.onend = done; u.onerror = done;
+    SAY.cur = u; SAY.curPri = it.pri; SAY.busy = true; SAY.busyAt = performance.now();
+    TTS.speak(u);
+  } catch (e) { SAY.busy = false; }
+}
+// pri 0 普通：队里只留最新一条普通播报 · 1 重要：排在普通前面 · 2 紧急：打断正在说的
+function say(text, pri) {
+  if (!VS.voice || !TTS || !text) return;
+  pri = pri || 0;
+  const now = performance.now(); if (SAY.last[text] && now - SAY.last[text] < 4000) return; SAY.last[text] = now;
+  const it = { text, pri }; let cut = false;
+  if (pri >= 2) {
+    SAY.q = SAY.q.filter(x => x.pri >= 2); SAY.q.push(it);
+    if (SAY.busy && SAY.cur && SAY.curPri !== 2) { cut = true; SAY.cur = null; SAY.busy = false; try { TTS.cancel(); } catch (e) { } }
+  } else if (pri === 1) {
+    const i = SAY.q.findIndex(x => x.pri < 1); if (i < 0) SAY.q.push(it); else SAY.q.splice(i, 0, it);
+    if (SAY.q.length > 4) SAY.q = SAY.q.filter(x => x.pri > 0).slice(-4);
+  } else { SAY.q = SAY.q.filter(x => x.pri > 0); SAY.q.push(it); }
+  if (cut) setTimeout(pumpSay, 80); else pumpSay();   // Safari 刚 cancel 完马上说会被吞掉
+}
+function shutUp() { SAY.q = []; SAY.cur = null; SAY.busy = false; try { TTS && TTS.cancel(); } catch (e) { } }
+// 震动；iPhone 的 Safari 不支持网页震动，对手靠近时改成两声低音
+function haptic(kind) {
+  if (!VS.vib || !kind || !VO) return;
+  const pat = VO.HAPTIC[kind]; if (!pat) return;
+  if (CANVIB) { try { navigator.vibrate(pat); } catch (e) { } return; }
+  if (kind === 'danger') { tone(300, .16, 'square', .08); setTimeout(() => tone(300, .16, 'square', .08), 230); }
+  else if (kind === 'hit') tone(180, .5, 'sawtooth', .07, 90);
+  else if (kind === 'round') { tone(587, .09, 'triangle', .06); setTimeout(() => tone(880, .14, 'triangle', .06), 110); }
+}
+const VOX = { p: null, S: null, t: -1 };
+const voHd = () => cfg.mode === 'gps' && gps ? (me.hdSrc ? me.hd : null) : (me.hd == null || isNaN(me.hd) ? null : me.hd);
+function voOut(list) { for (const x of list) { if (x.hap) haptic(x.hap); if (x.text) say(x.text, x.pri); } }
+function voReady() {
+  if (!VO || !S || !me || (!VS.voice && !VS.vib)) return false;
+  if (VOX.S !== S) { VOX.S = S; VOX.t = -1; VOX.p = VO.create(E, { every: VS.every }); shutUp(); }
+  return true;
+}
+function voEv(ev) { if (voReady()) try { voOut(VOX.p.ev(ev, S, me)); } catch (e) { } }
+function voTick() {
+  if (!voReady()) return;
+  const now = performance.now(); if (now - VOX.t < 250) return; VOX.t = now;
+  try { voOut(VOX.p.tick(S, me, voHd())); } catch (e) { }
+}
+function voiceSheet() {
+  const seg = (k, opts) => `<div class="seg" style="margin-top:6px">${opts.map(([v, n]) => `<button data-vs="${k}" data-v="${v}" class="${String(VS[k]) === String(v) ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+  sheet(`<h3>语音播报和震动</h3><p class="sub">戴上耳机，听方向和距离就能玩，不用一直盯着屏幕。方向按你面朝的方向说（左前方、右后方），还没拿到朝向时按东南西北说。</p>
+    <div class="form">
+    <div class="f"><label><span>语音播报</span><span></span></label>${TTS ? seg('voice', [[true, '开'], [false, '关']]) : '<small>这个浏览器不支持语音播报。</small>'}</div>
+    <div class="f"><label><span>多久报一次方向</span><span></span></label>${seg('every', [[10, '10 秒'], [20, '20 秒'], [30, '30 秒'], [60, '60 秒']])}<small>对手靠近、被抓、拿到道具、比分和剩余时间会随时插播。</small></div>
+    <div class="f"><label><span>语速</span><span></span></label>${seg('rate', [[0.9, '慢'], [1.1, '正常'], [1.35, '快']])}</div>
+    <div class="f"><label><span>${CANVIB ? '震动' : '提示音（代替震动）'}</span><span></span></label>${seg('vib', [[true, '开'], [false, '关']])}<small>${CANVIB ? '对手靠近长震两下，被抓、被冻长震一下，拿到道具短震，开局和得分连震。' : '这台手机的浏览器不支持网页震动（iPhone 的 Safari 都不支持），对手靠近时改成两声低音。'}</small></div>
+    </div>
+    <p class="sub">手机锁屏后网页会暂停，播报也会停，所以游戏时屏幕要保持亮着（游戏会自动保持常亮），可以亮着屏放进口袋。听不到声音的话，先看看手机是不是静音了。</p>
+    <div class="row"><button class="btn pri" id="vtest" style="flex:1">试听一下</button><button class="btn" data-close>好了</button></div>`);
+}
+function voiceBtn() { const b = $('#vob'); if (b) { b.textContent = VS.voice ? '🔊' : '🔇'; b.setAttribute('aria-label', VS.voice ? '语音播报已开' : '语音播报已关'); } }
+voiceBtn();
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-vs]');
+  if (b) {
+    const k = b.dataset.vs, raw = b.dataset.v, v = raw === 'true' ? true : raw === 'false' ? false : +raw;
+    VS[k] = v; saveVS(); voiceBtn();
+    if (k === 'every' && VOX.p) VOX.p.setEvery(v);
+    if (k === 'voice') { if (v) { primeSpeech(); say('语音播报已打开', 2); } else shutUp(); }
+    if (k === 'vib' && v) haptic('item');
+    if (k === 'rate') say('语速这样可以吗', 2);
+    voiceSheet(); if (cur === 'create') renderCreate();
+    return;
+  }
+  if (e.target.id === 'vtest') { primeSpeech(); const was = VS.voice; VS.voice = true; say('注意，鬼在你左后方 15 米', 2); VS.voice = was; haptic('danger'); }
+  if (e.target.id === 'vob' || e.target.id === 'vosheet') voiceSheet();
+});
 
 /* ---------- 通用：提示、弹层、画布 ---------- */
 function toast(msg, kind) {
@@ -327,6 +429,7 @@ function renderCreate() {
   $('#cform').innerHTML =
     `<div class="f"><label><span>玩法</span><span></span></label><div class="seg" id="nseg" style="margin-top:6px"><button data-n="solo" class="${online ? '' : 'on'}">单人（AI 陪玩）</button><button data-n="online" class="${online ? 'on' : ''}">真人联机</button></div><small>${online ? (SA ? (LBSNET.configured() ? '朋友用房间码或链接加入，房主的手机当裁判。人不够可以让 AI 补位。' : 'Firebase 还没配置，联机暂时用不了。') : '联机只在真机测试版里能用。') : '其他玩家由 AI 扮演。'}</small></div>` +
     `<div class="f"><label><span>定位方式</span><span></span></label><div class="seg" id="mseg" style="margin-top:6px"><button data-m="sim" class="${cfg.mode === 'sim' ? 'on' : ''}">${online ? '摇杆（桌面测试）' : '模拟（摇杆 + AI 玩家）'}</button><button data-m="gps" class="${cfg.mode === 'gps' ? 'on' : ''}">真实 GPS</button></div><small>${online ? '大家都选真实 GPS 才是实地玩；摇杆方便在电脑上开几个窗口测试。' : '真实 GPS 要你本人走动；其他玩家仍由 AI 扮演。'}</small></div>` +
+    `<div class="f"><label><span>语音播报和震动</span><span>${VS.voice && TTS ? '语音开' : '语音关'} · ${VS.vib ? (CANVIB ? '震动开' : '提示音开') : (CANVIB ? '震动关' : '提示音关')}</span></label><button class="btn" id="vosheet" style="margin-top:6px;width:100%">设置 · 试听</button><small>戴耳机跑，耳机里报方向和距离，对手靠近时提醒，不用一直看屏幕。</small></div>` +
     rangeF('c-radius', '游戏区半径', cfg.radius, 50, 220, 10, '米', '拖动地图移动游戏区中心') +
     rangeF('c-players', online ? '人数上限' : '人数（含你）', cfg.players, d.minPlayers, 12, 1, '人', online ? '开始时人不够最少人数，会用 AI 补齐' : `正式版最多 ${d.maxPlayers} 人；原型里其余由 AI 扮演`) +
     (online ? `<div class="f"><label><span>AI 补位</span><span></span></label><div class="seg" id="fseg" style="margin-top:6px"><button data-fill="0" class="${cfg.fill ? '' : 'on'}">只要真人</button><button data-fill="1" class="${cfg.fill ? 'on' : ''}">补满到人数上限</button></div></div>` : '') +
@@ -981,7 +1084,7 @@ let wl = null;
 function keepAwake() { try { if (navigator.wakeLock && !wl) navigator.wakeLock.request('screen').then(l => { wl = l; l.addEventListener('release', () => { wl = null; }); }).catch(() => { }); } catch (e) { } }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cur === 'play' && S) keepAwake(); });
 function stopGps() { if (watch != null) { navigator.geolocation.clearWatch(watch); watch = null; } }
-function quitGame() { if (LOG.cur && S && S.phase !== 'over') { LOG.add('quit', { ph: S.phase }); LOG.save(true); } if (ON.code) netLeave(); stopGps(); if (wl) { wl.release().catch(() => { }); wl = null; } S = null; show('store'); }
+function quitGame() { shutUp(); if (LOG.cur && S && S.phase !== 'over') { LOG.add('quit', { ph: S.phase }); LOG.save(true); } if (ON.code) netLeave(); stopGps(); if (wl) { wl.release().catch(() => { }); wl = null; } S = null; show('store'); }
 $('#quit').addEventListener('click', () => {
   if (S && S.phase !== 'over') sheet(`<h3>退出这局？</h3><p class="sub">退出后这局对你来说就结束了。</p><div class="row"><button class="btn red" id="qy" style="flex:1">退出</button><button class="btn" data-close>继续玩</button></div>`);
   else quitGame();
@@ -1062,14 +1165,14 @@ function handle(ev) {
     case 'late': if (!mine) toast(`${p.name} 没按时进场，只能观战`); break;
     case 'play': toast('布阵结束，开打！去对面找旗', 'good'); SFX.good(); break;
     case 'eat': burst(ev.x, ev.y, '#ffd23f', mine ? 10 : 4, 5); if (mine) { SFX.eat(); floatTxt(ev.x, ev.y, '+1', '#ffd23f'); } break;
-    case 'pick': burst(ev.x, ev.y, ICOL[ev.item] || '#fff', 8, 4); if (mine) { SFX.pick(); toast('拿到 ' + itemName(ev.item), 'good'); buzz(30); } break;
+    case 'pick': burst(ev.x, ev.y, ICOL[ev.item] || '#fff', 8, 4); if (mine) { SFX.pick(); toast('拿到 ' + itemName(ev.item), 'good'); } break;
     case 'spawn': burst(ev.x, ev.y, ICOL[ev.item] || '#fff', 6, 2); break;
     case 'power': if (mine) { toast('能量豆！10 秒内贴身鬼就能反抓', 'good'); SFX.good(); } else toast(`${p.name} 吃了能量豆，鬼小心`); break;
     case 'deny': toast(`${nm(ev.p)} 把能量豆销毁了`); break;
     case 'freeze': {
       burst(p.x, p.y, '#7fe3ff', 18, 7);
       const why = ev.cause === 'trap' ? '踩中陷阱' : `被 ${nm(ev.by)} 冷冻`;
-      if (mine) { SFX.freeze(); buzz([80, 60, 80]); toast(`你${why}了，别动！`, 'ice'); }
+      if (mine) { SFX.freeze(); toast(`你${why}了，别动！`, 'ice'); }
       else if (ev.by === me.id) toast(`冻住了 ${p.name}`, 'ice');
       else if (E.canSee(S, me, p)) toast(`${p.name} ${why}`, 'ice');
       break;
@@ -1077,7 +1180,7 @@ function handle(ev) {
     case 'kill': {
       burst(p.x, p.y, ev.cause === 'chomped' ? '#2b44ff' : '#ff4d5e', 24, 9);
       const txt = { caught: `被 ${nm(ev.by)} 抓住了`, chomped: `被 ${nm(ev.by)} 反抓，回鬼屋复活`, 'moved-frozen': '冻住时乱动，出局', 'left-area': '离开游戏区太久，出局', tagged: `被 ${nm(ev.by)} 抓住，回大本营复活` }[ev.cause] || '出局';
-      if (mine) { SFX.caught(); buzz([200, 80, 200]); shake = .6; toast('你' + txt, 'bad'); if (me.dead) setTimeout(() => toast('你已经出局，现在可以看到所有人（观战）'), 1200); }
+      if (mine) { SFX.caught(); shake = .6; toast('你' + txt, 'bad'); if (me.dead) setTimeout(() => toast('你已经出局，现在可以看到所有人（观战）'), 1200); }
       else { toast(`${p.name} ${txt}`, ev.by === me.id ? 'good' : ''); if (ev.by === me.id) SFX.good(); }
       break;
     }
@@ -1101,7 +1204,7 @@ function reveal() {
   ov(`<canvas id="rc" width="240" height="240"></canvas><h2 style="color:${col}">你是${esc(r.name)}</h2><p>${esc(r.goal)}</p>${S.gid === 'ctf' ? `<p class="sub">${S.captain[me.team] === me.id ? '你是旗手：走到自己半场，找个隐蔽位置插旗。' : '队友负责插旗，你可以埋陷阱。'}</p>` : ''}<button class="btn pri" id="ovx" style="width:100%">出发</button>`);
   const c = $('#rc').getContext('2d'); c.scale(2, 2);
   if (S.gid === 'ctf') flagS(c, 50, 100, 34, col, 0); else if (me.role === 'ghost') ghost(c, 60, 62, 40, col, 0, 0); else pac(c, 60, 60, 40, 0, .1);
-  SFX.good(); buzz(100);
+  SFX.good();
   setTimeout(() => { if ($('#ovx')) $('#ov').classList.remove('on'); }, 3500);
 }
 function ov(html) { $('#ovc').innerHTML = html; $('#ov').classList.add('on'); }
@@ -1148,9 +1251,10 @@ function stepGame(rdt) {
     if (ON.code) hostBeforeStep();
     let left = dt; while (left > 0) { const d = Math.min(.1, left); E.step(S, d); left -= d; }
   }
-  for (const ev of S.events.splice(0)) { if (ON.code && ON.host) hostQueueEvent(ev); handle(ev); }
+  for (const ev of S.events.splice(0)) { if (ON.code && ON.host) hostQueueEvent(ev); handle(ev); voEv(ev); }
   if (ON.code) netFrame();
   LOG.tick(S, me);
+  voTick();
   renderInv(); hud();
 }
 function hud() {
